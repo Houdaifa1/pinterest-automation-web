@@ -15,7 +15,7 @@ const IMAGES_FOLDER_PREFIX = 'Media – ';
 // Columns are found by header name, so their order can change without breaking anything.
 // Older spreadsheets get any missing column added at the end (see ensureColumns).
 const PIN_INPUT_COLUMNS = ['Pin ID', 'Status', 'Account', 'Media type', 'Media', 'Title', 'Description', 'Keywords',
-  'Product', 'Link', 'Board', 'Board section', 'Alt text', 'AI disclosure', 'Publish after', 'Video cover', 'Card titles', 'Card links'];
+  'Product', 'Link', 'Board', 'Board section', 'Alt text', 'Publish after', 'Video cover', 'Card titles', 'Card links'];
 // Written by the content creator (Codex) so the next batch never repeats an idea.
 const PIN_MEMORY_COLUMNS = ['Target keyword', 'Idea', 'Picture style', 'Focus', 'Batch'];
 const PIN_MANAGED_COLUMNS = ['Pinterest Pin ID', 'Pin URL', 'Posted at', 'Attempts', 'Last attempt', 'Error', 'Lock'];
@@ -50,13 +50,6 @@ const STATUS = {
   draft: 'Draft', ready: 'Ready', posting: 'Posting', done: 'Done', error: 'Error', review: 'Needs review', skip: 'Skip',
 };
 const MEDIA_TYPES = { image: 'Image', carousel: 'Carousel', video: 'Video' };
-const AI_DISCLOSURE_OPTIONS = {
-  '': [],
-  'none': [],
-  'ai modified': ['AI_MODIFIED'],
-  'synthetic performer': ['SYNTHETIC_PERFORMER'],
-  'ai modified + synthetic performer': ['AI_MODIFIED', 'SYNTHETIC_PERFORMER'],
-};
 
 // Official limits (Pinterest API v5.28 PinCreate schema + Pinterest "Review Pin specs").
 const LIMITS = {

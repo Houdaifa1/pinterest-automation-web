@@ -282,7 +282,7 @@ async function createPinsTab(gTok, sheetId, tabName, accountName) {
   const managed = rng(col('Pinterest Pin ID'), PIN_COLUMNS.length);
   const w = {
     'Pin ID': 120, Status: 105, Account: 100, 'Media type': 95, Media: 200, Title: 240, Description: 320, Keywords: 180, Link: 200,
-    Board: 170, 'Board section': 130, 'Alt text': 200, 'AI disclosure': 120, 'Publish after': 130, 'Video cover': 100,
+    Board: 170, 'Board section': 130, 'Alt text': 200, 'Publish after': 130, 'Video cover': 100,
     'Card titles': 140, 'Card links': 140, 'Target keyword': 180, Idea: 220, 'Picture style': 160,
     'Pinterest Pin ID': 150, 'Pin URL': 230, 'Posted at': 125, Attempts: 75, 'Last attempt': 125, Error: 340, Lock: 60,
     Impressions: 95, Saves: 70, 'Pin clicks': 80, 'Outbound clicks': 100, 'Stats updated': 110,
@@ -298,7 +298,6 @@ async function createPinsTab(gTok, sheetId, tabName, accountName) {
     { repeatCell: { range: one('Pin ID'), cell: { userEnteredFormat: { textFormat: { bold: true } } }, fields: 'userEnteredFormat.textFormat' } },
     listRule(one('Status'), ['Draft', 'Ready', 'Done', 'Error', 'Needs review', 'Skip', 'Posting'], false),
     listRule(one('Media type'), ['Image', 'Carousel', 'Video'], true),
-    listRule(one('AI disclosure'), ['None', 'AI modified', 'Synthetic performer', 'AI modified + Synthetic performer'], true),
     listRule(one('Account'), [accountName], false),
     { setDataValidation: { range: one('Publish after'), rule: { condition: { type: 'DATE_IS_VALID' }, strict: false, showCustomUi: true } } },
     { addProtectedRange: { protectedRange: { range: managed, description: 'Filled automatically by the automation', warningOnly: true } } },

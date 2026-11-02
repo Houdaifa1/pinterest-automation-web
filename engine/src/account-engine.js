@@ -354,7 +354,6 @@ async function readPins(ctx) {
       board: cellText(g('Board')),
       section: cellText(g('Board section')),
       altText: cellText(g('Alt text')),
-      aiDisclosure: cellText(g('AI disclosure')),
       publishAfter: cellToLocalStamp(g('Publish after')),
       videoCover: cellText(g('Video cover')),
       cardTitles: cellText(g('Card titles')),
@@ -593,9 +592,6 @@ async function planRow(ctx, row, env, done) {
   if (row.productMissing) p.push(`Product "${row.product}" is not in the Products tab for this account (add it there, or fill in Link)`);
   if (row.link && (row.link.length > LIMITS.link || !isValidLink(row.link))) p.push('Link must be a full web address starting with https://');
   if (row.publishAfter === null) p.push('"Publish after" is not a readable date (use YYYY-MM-DD or YYYY-MM-DD HH:MM)');
-  const ai = AI_DISCLOSURE_OPTIONS[normalizeName(row.aiDisclosure)];
-  if (ai === undefined) p.push(`AI disclosure "${row.aiDisclosure}" is not one of: None, AI modified, Synthetic performer, AI modified + Synthetic performer`);
-  else plan.aiValues = ai;
 
   // Media
   const type = normalizeName(row.mediaType);
@@ -695,7 +691,6 @@ async function buildPayload(ctx, row, plan) {
   if (plan.description) payload.description = plan.description;
   if (row.link) payload.link = row.link;
   if (row.altText) payload.alt_text = row.altText;
-  if (plan.aiValues.length) payload.ai_disclosures = { values: plan.aiValues };
 
   if (plan.type === 'image') {
     const buf = await drive.download(ctx.gTok, plan.files[0].id);

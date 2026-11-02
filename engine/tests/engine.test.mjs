@@ -196,7 +196,7 @@ test('publishes one image pin, verifies it, records it by Pin ID, emails with pi
   const w = await makeWorld();
   addRows(w, [
     { Status: 'Draft', Media: 'draft.jpg', Title: 'Draft pin', Board: 'Main board' },
-    readyRow(1, { 'Alt text': 'A bowl of salad', 'Board section': 'salads', 'AI disclosure': 'AI modified' }),
+    readyRow(1, { 'Alt text': 'A bowl of salad', 'Board section': 'salads', 'AI disclosure': 'AI modified + Synthetic performer' }),
     readyRow(2),
   ]);
   files(w, ['p1.jpg', 'p2.jpg']);
@@ -209,7 +209,7 @@ test('publishes one image pin, verifies it, records it by Pin ID, emails with pi
   assert.equal(p.payload.description, 'Description 1\n\n#summersalad #healthy');
   assert.equal(p.payload.board_id, 'b-main');
   assert.equal(p.payload.board_section_id, 's-1');
-  assert.deepEqual(p.payload.ai_disclosures, { values: ['AI_MODIFIED'] });
+  assert.equal('ai_disclosures' in p.payload, false, 'an old Sheet value never reaches Pinterest');
   assert.equal(p.payload.alt_text, 'A bowl of salad');
 
   const r = rowAt(w, 3);
@@ -315,7 +315,7 @@ test('more rejections: private board, missing section, AI value, wrong account, 
   addRows(w, [
     readyRow(1, { Board: 'Private stuff' }),
     readyRow(2, { 'Board section': 'Desserts' }),
-    readyRow(3, { 'AI disclosure': 'maybe' }),
+    readyRow(3, { Board: 'Missing board' }),
     readyRow(4, { Account: 'someone else' }),
     readyRow(5, { 'Media type': 'Carousel', Media: 'p5.jpg' }),
   ]);
@@ -323,7 +323,7 @@ test('more rejections: private board, missing section, AI value, wrong account, 
   await runEngine(w);
   assert.match(rowAt(w, 2).Error, /is secret — only public boards/);
   assert.match(rowAt(w, 3).Error, /Board section "Desserts" does not exist/);
-  assert.match(rowAt(w, 4).Error, /AI disclosure "maybe"/);
+  assert.match(rowAt(w, 4).Error, /Missing board/);
   assert.match(rowAt(w, 5).Error, /for account "someone else"/);
   assert.match(rowAt(w, 6).Error, /A carousel needs 2–5 images \(found 1\)/);
 
