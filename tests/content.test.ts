@@ -427,11 +427,27 @@ it("keeps selected product counts and category overviews when mixing them with r
  expect(batch.input.destinations[2]).toMatchObject({kind:"category overview",url:"https://shop.example.com/flowers"});
  expect(batch.input.sources[1].products).toEqual([]);expect(batch.selectionPending).toBe(true);
 });
+it("requires unique copy for every pin and never asks for an AI label in both prompt formats",async()=>{
+ const {user,base}=await setup();
+ const requests=[
+  {accountId:"profile",sources:[{kind:"product",url:"https://shop.example.com/one",count:5}]},
+  {accountId:"profile",lines:[{kind:"link",url:"https://shop.example.com/one",count:5}]},
+ ];
+ for(const input of requests){
+  const {batch}=await(await request(base+"/batches",user,"POST",input)).json() as any;
+  expect(batch.prompt).toContain("UNIQUE COPY — MANDATORY");
+  expect(batch.prompt).toContain("A pin with duplicate copy cannot be Ready");
+  expect(batch.prompt).toContain("GROWTH TARGET");
+  expect(batch.prompt).toContain("Never write anything in an AI disclosure column");
+  expect(batch.prompt).not.toContain("AI disclosure: None");
+  expect(batch.prompt).not.toContain("truthful supported disclosure");
+ }
+});
 it("keeps a standard mixed-product prompt within a compact instruction budget",async()=>{
  const {user,base}=await setup();
  const sources=[{kind:"category",url:"https://shop.example.com/flowers",products:Array.from({length:8},(_,i)=>({url:`https://shop.example.com/product-${i+1}`,title:`Product ${i+1}`})),perProduct:8}];
  const {batch}=await(await request(base+"/batches",user,"POST",{accountId:"profile",sources})).json() as any;
- expect(batch.prompt.length).toBeLessThan(16000);
+ expect(batch.prompt.length).toBeLessThan(17000);
  expect(batch.prompt).toContain("read only needed");
 });
 

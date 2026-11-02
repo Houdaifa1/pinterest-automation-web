@@ -136,13 +136,14 @@ D) Row (write it immediately, so an interrupted run never loses or doubles work)
    Pin ID: empty · Status: Ready · Account: {{ACCOUNT_NAME}} · Media type: Image · Media: the file name
    Product: the product name from "Products" (link lines) or empty · Link: that product's link, or empty (no link)
    Title: max 90 characters, target keyword in the first 40, specific, natural, unique; {{TITLE_NOTE}}
-   Description: 250–450 characters, 2–3 sentences for a human: keyword in the first sentence, 2–3 related phrases woven
-     in, what makes it special, a clear call to action (link lines: "{{DESC_CTA}}"; no-link
-     lines: "{{SAVE_CTA}}"). No hashtags, emojis or keyword lists.
+   Description: 250–450 characters, 2–3 sentences for a human, written from scratch for this pin: keyword in the first
+     sentence, 2–3 related phrases woven in, what makes it special, and a call to action in fresh words (ideas, never to
+     repeat as-is: link lines "{{DESC_CTA}}"; no-link lines "{{SAVE_CTA}}"). No hashtags, emojis or keyword lists.
+     Never reuse another pin's description or sentences, even for the same product.
    Keywords: 4–6 phrases, comma separated, most important first, each under 30 characters.
    Board / Board section: a fitting "On Pinterest" or "Planned" board and section, exact spelling.
    Alt text: max 400 characters, plain description of the picture, includes the keyword once.
-   AI disclosure: None · Publish after: empty
+   Publish after: empty
    Target keyword · Idea (one line: subject + angle) · Picture style ("{{STYLE_EXAMPLE}}") · Focus: this batch's micro-niche (exactly as in "Plan") · Batch: {{BATCH_ID}}
 
 ══════════ STEP 9 — FINAL CHECK AND REPORT ══════════
