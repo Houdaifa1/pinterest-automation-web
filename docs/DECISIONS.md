@@ -186,3 +186,7 @@ Owner also requires exact verified destinations and a matching visit message for
 ## 29 October 2026 — recover unconfirmed initial scheduling
 
 A first setup requires a successful recorded production run of the installed version with a confirmed Sheet. Editor tests do not establish that the production schedule ran. If another version is published before confirmation, or no matching production run exists after 15 minutes, stop indefinite waiting and show Retry first run. Retry deliberately reapplies the saved website settings to the same flow/workspace and schedules a fresh settings-only check; it must not create a second flow. Preserve the unconfirmed failure until a deliberate recovery instead of treating an enabled provider flow as a completed setup.
+
+## 2 November 2026 — no AI label sent by the automation
+
+The owner decided the automation never sends an AI label to Pinterest. Pinterest can still apply its own label, and the creation prompt does not remove image metadata to prevent that.
