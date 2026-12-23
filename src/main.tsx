@@ -385,7 +385,9 @@ function App() {
       )}
       <footer>
         <Link to="/privacy">{t("privacy")}</Link>
-        <span>Automation</span>
+        <span>
+          {t("madeBy")} <a href="https://houdaifa.dev/">Houdaifa Drahm</a>
+        </span>
       </footer>
       {toast && (
         <div className="toast" role="status">

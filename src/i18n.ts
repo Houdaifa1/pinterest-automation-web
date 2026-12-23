@@ -17,6 +17,7 @@ export const messages = {
     welcomeCopy:
       "Set up your posting once. Make great pins. Keep everything moving.",
     privacy: "Privacy",
+    madeBy: "Automation, made by",
     signOut: "Sign out",
     loading: "Loading…",
     retry: "Try again",

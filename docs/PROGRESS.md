@@ -520,3 +520,8 @@ The live owner queue is reconnected on its original flow and Sheet. The owner's 
 - Proof: engine, runtime and flow checks pass, plus production build. Not yet proved: a real batch from the new prompt, and live flows running the new engine. Limit: Pinterest can still add its own label from image metadata or its own detection; our code cannot control that.
 
 - Released 2099bb4 through successful GitHub run 41525857735 (Build and test, Deploy production). Direct production checks: health200, anonymous private access401. New prompts come from this release. A signed-in copy of the live prompt was not checked. Member flows were not changed: each keeps its old engine until its settings are next applied, so an old queued Sheet row marked AI modified can still send that label on those flows. No bulk flow update exists; the owner decides whether to build one.
+
+## 23 December 2026 — Maker link in the footer
+
+- Owner asked for a link to houdaifa.dev in the footer. It replaces the plain "Automation" label with "Automation, made by Houdaifa Drahm".
+- Proof: runtime and flow tests pass, production build passes, checked at 1280px and 390px with no horizontal overflow.
