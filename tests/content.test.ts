@@ -314,7 +314,7 @@ it("requires evidence for page offers instead of assuming every crochet pattern 
   expect(batch.prompt).not.toContain("saved reference images below");
   expect(batch.prompt).not.toContain("Tap to download the free PDF pattern.");
   expect(batch.prompt).not.toContain("Find the free PDF pattern");
-  expect(batch.prompt).toContain("Use 1 different format across this batch");
+  expect(batch.prompt).toContain("CREATE 1 FINISHED PINTEREST PIN\n");
 });
 
 it("builds one immutable mixed request with correct individual and category destinations",async()=>{
@@ -337,11 +337,10 @@ it("builds one immutable mixed request with correct individual and category dest
   for (const requirement of [
     "https://www.pinterest.com/testprofile/",
     "Pinterest Trends", "Google Trends", "Public search rank", 
-    "30–60 days", "236 px", "exact product", "Do not overwrite a mismatching existing ID",
+    "30 to 60 days", "236 px", "exact product", "Do not overwrite a mismatching existing ID",
     "Cite research sources with dates", "queued, Draft, Ready, posted and skipped",
     "do not reuse one product picture across different templates",
     "believable on-body fashion mockups", "Small crochet color variations are allowed",
-    "Keep the exact artwork, words, proportions and colors", "genuine screenshots",
   ]) expect(batch.prompt.toLowerCase()).toContain(requirement.toLowerCase());
   expect(batch.prompt).not.toContain("Keep new Sheet rows as Draft for review");
 
@@ -357,7 +356,7 @@ it("builds one immutable mixed request with correct individual and category dest
     .bind("Create 25 original Pinterest pins. Old short instructions.",batch.id).run();
   const refreshed = await (await request(base+`/batches/${batch.id}`,user)).json() as any;
   expect(refreshed.batch.id).toBe(batch.id);
-  expect(refreshed.batch.prompt).toContain("PINTEREST — RESEARCH, PLAN AND CREATE");
+  expect(refreshed.batch.prompt).toContain("CREATE 25 FINISHED PINTEREST PINS");
   expect(refreshed.batch.prompt).toContain("Warm backgrounds");
 });
 
@@ -385,7 +384,7 @@ it("delivers a 64-pin mixed-product rotation rather than eight product blocks",a
  expect(batch.prompt).toContain("free shipping");
  expect(batch.prompt).toContain("positive minimum is paid");
  expect(batch.prompt).toContain("Continue the same rotation across 25-pin part boundaries");
- expect(batch.prompt).toContain("Generate, upload and append rows in this mixed order, then verify and set passing rows Ready automatically");
+ expect(batch.prompt).toContain("Add the rows to the Sheet in this mixed order");
 });
 
 it("adapts no-link animal and food requests without requiring products or an offer",async()=>{
@@ -435,9 +434,9 @@ it("requires unique copy for every pin and never asks for an AI label in both pr
  ];
  for(const input of requests){
   const {batch}=await(await request(base+"/batches",user,"POST",input)).json() as any;
-  expect(batch.prompt).toContain("UNIQUE COPY — MANDATORY");
+  expect(batch.prompt).toContain("Unique copy check");
   expect(batch.prompt).toContain("A pin with duplicate copy cannot be Ready");
-  expect(batch.prompt).toContain("GROWTH TARGET");
+  expect(batch.prompt).toContain("run of 6 or more words");
   expect(batch.prompt).toContain("Never write anything in an AI disclosure column");
   expect(batch.prompt).not.toContain("AI disclosure: None");
   expect(batch.prompt).not.toContain("truthful supported disclosure");
@@ -448,7 +447,7 @@ it("keeps a standard mixed-product prompt within a compact instruction budget",a
  const sources=[{kind:"category",url:"https://shop.example.com/flowers",products:Array.from({length:8},(_,i)=>({url:`https://shop.example.com/product-${i+1}`,title:`Product ${i+1}`})),perProduct:8}];
  const {batch}=await(await request(base+"/batches",user,"POST",{accountId:"profile",sources})).json() as any;
  expect(batch.prompt.length).toBeLessThan(17000);
- expect(batch.prompt).toContain("read only needed");
+ expect(batch.prompt).toContain("Read only needed columns");
 });
 
 
@@ -463,13 +462,13 @@ it("delivers access-first automatic Ready instructions for both prompt formats a
     const { batch } = await response.json() as any;
     const check = (prompt: string) => {
       for (const requirement of [
-        "Pin ID is an internal queue key", "the engine fills it if blank", "Never invent a Pinterest Pin ID",
+        "Pin ID is an internal queue key", "Never invent a Pinterest Pin ID",
         "Before research or image generation", "Google Drive and Google Sheets are connected in this creation session",
         "Website sign-in and an Activepieces Google connection do not prove this session has access",
         "Confirm Sheet edit and folder upload permissions", "stop before generation",
-        "Stage new rows as Draft only while verifying", "set that pin's Status to Ready in the same run without asking for approval",
-        "Count it as Ready only when the read-back confirms Ready", "never reset it to Ready", "Leave any incomplete or failed pin Draft",
-        "never bulk-promote unrelated old Drafts", "Do not call Pinterest publishing or Run now",
+        "Status: Draft while you check", "set that pin's Status to Ready in the same run without asking for approval",
+        "then read it back again", "never reset it to Ready", "Leave a failed pin Draft",
+        "Never bulk-promote unrelated old Drafts", "never publish on Pinterest yourself",
         "Work through all parts in one run without asking for approval",
       ]) expect(prompt).toContain(requirement);
       expect(prompt).toContain("bot@example.test");
@@ -515,7 +514,7 @@ it("saves a temporary batch schedule repeat-safely without replacing account def
     schedule: { mode: "varied" },
   });
   expect(data.batch.prompt).toContain(
-    `Set the Sheet Batch column to exactly this ID`,
+    `Batch: ${data.batch.id}.`,
   );
   expect(data.batch.prompt).toContain("This batch only");
   expect(data.batch.prompt).toContain('Product pins must have the verified individual product URL in Link');

@@ -190,3 +190,12 @@ A first setup requires a successful recorded production run of the installed ver
 ## 2 November 2026 — no AI label sent by the automation
 
 The owner decided the automation never sends an AI label to Pinterest. Pinterest can still apply its own label, and the creation prompt does not remove image metadata to prevent that.
+
+## 24 December 2026: starting posts and showing the truth
+
+- Posts start by repeating a recent finished production run on the latest published version. Never depend on one old run. Activepieces keeps runs for 30 days on Cloud.
+- An open draft in the Activepieces editor does not stop posting. Never overwrite it from the website.
+- Keep a missed slot open for 3 hours. After an outage only the newest slot of an account posts, never a burst.
+- The queue shows one state from what really happened last, with one button that fixes it.
+- Every request uses one prompt. Content guides are chosen from the niche, the category and the requested links, two at most. Names of tabs, folders, columns and statuses in the prompt are tested against the engine.
+- The Ready link in a prompt can only ask for a new read of the same Sheet. It works for 7 days, cannot post, and stops when the member is blocked.

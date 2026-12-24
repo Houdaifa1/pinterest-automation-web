@@ -41,6 +41,8 @@ In **Queue → Posting days**, use the arrows or date picker to choose a day. **
 
 For a shop request, open **New pins → My website or store**, paste the shop/catalog URL, keep **Choose products for me**, choose the amount and click **Review request**. Individual product links are resolved during creation research. If a manual scan cannot read a store, **Use automatic research** continues without pretending the scan succeeded. You can also paste exact product links. Automatic selections are saved as a batch plan before image creation so a resumed batch keeps the same products and mixed order.
 
+Each request adds a guide that fits the content: crochet, food, home, printables, DIY or any other topic. When the pins are Ready, the creation session opens a private link and the queue shows them in about a minute. **Refresh** reads the Sheet at any time, and the queue says why when a post could not go out.
+
 The compact prompt reuses verified research and shares topic checks across a batch. A measured 64-pin request became 57% shorter in characters while retaining product fidelity, offer checks and posting order. This is a prompt-size measurement, not measured billing savings.
 
 For an existing setup, enter your Activepieces key and choose **Use existing automation**. This reads the saved setup; it does not republish the flow. To add a profile, open **Pinterest accounts → Add Pinterest account**, connect it in Activepieces if needed, then choose **Add & update automation**. Account settings are collapsed by default. Open **Settings**, make changes, then explicitly save and apply them. A paused schedule stays paused.

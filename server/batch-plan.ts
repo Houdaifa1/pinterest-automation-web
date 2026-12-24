@@ -1,5 +1,6 @@
 import { pinWorkflow } from "./pin-workflow";
 import { orderInstructions } from "./pin-order";
+import { chooseGuides, guides } from "./pin-creative-direction";
 import { z } from "zod";
 import { PublicError } from "./security";
 
@@ -133,42 +134,95 @@ export function planSources(raw: unknown) {
     );
   return { version: 2, sources, destinations, total };
 }
-export const researchPromptRevision = "2026-11-02.1";
+export const researchPromptRevision = "2026-12-24.1";
+
+// Requests saved before the mixed builder used "lines". They get the same prompt.
+export function destinationsOf(snapshot: any): Destination[] {
+  if (snapshot.batch.destinations) return snapshot.batch.destinations;
+  return (snapshot.batch.lines || []).map((line: any): Destination => {
+    if (line.kind === "free")
+      return { kind: "no link", count: line.count, url: "" };
+    if (line.kind === "link")
+      return { kind: "exact product", count: line.count, url: line.url };
+    return {
+      kind: "research-selected products",
+      count:
+        line.count *
+        (line.perRound || Number(snapshot.account.pinsPerProduct) || 6),
+      url: line.url || snapshot.account.link || "",
+      auto: true,
+      scope: "catalog",
+      title: "Choose products during research",
+    };
+  });
+}
+
 export function researchPrompt(
   snapshot: any,
   batchId: string,
   references: string[],
+  readyLink?: string,
 ) {
-  const { batch, account, config } = snapshot;
-  const profileURL = `https://www.pinterest.com/${encodeURIComponent(account.username)}/`;
-  const requestGoal = batch.destinations.some((d: any) => d.url)
-    ? "LINKED OR MIXED CONTENT: classify each destination and its actual deliverable. Keep no-link ideas useful and free of sales/offer claims."
-    : "CONTENT WITHOUT DESTINATION LINKS: research this account's topic and audience, then create original niche content. No shop, product, price, mockup or offer badge is required. Leave every destination empty.";
-  return `PINTEREST — RESEARCH, PLAN AND CREATE ${batch.total} PINS
+  const { batch, account, config } = snapshot,
+    destinations = destinationsOf(snapshot),
+    total = batch.total ?? destinations.reduce((n, d) => n + d.count, 0),
+    username = String(account.username || account.name).replace(/^@/, ""),
+    linked = destinations.some((d) => d.url),
+    schedule = batch.postingSchedule;
+  return `CREATE ${total} FINISHED PINTEREST PIN${total === 1 ? "" : "S"}
 Workflow revision: ${researchPromptRevision}
-Batch: ${batchId}. Set the Sheet Batch column to exactly this ID on every new row. Complete verified research, planning, original visuals and verified Ready rows without a member-approval step. Growth is a goal, not a promised result.
+Batch: ${batchId}
 
-REQUEST GOAL
-${requestGoal}
-POSTING
-${batch.postingSchedule ? `${batch.postingSchedule.pinsPerDay}/day, ${batch.postingSchedule.schedule.mode === "varied" ? `varied within ${batch.postingSchedule.schedule.start}–${batch.postingSchedule.schedule.end}` : batch.postingSchedule.schedule.times.join(", ")}. This batch only; the website restores the account default after its queue is finished.` : "Use the account default."} Never edit operational settings or invent Publish after dates; the website owns posting times.
+YOUR JOB
+You are the creative director, photographer and copywriter for one Pinterest account. Research, plan, create and save ${total} pin${total === 1 ? "" : "s"} that people want to save and click. The job is done when every requested pin has its picture in the Drive folder and a checked row in the Sheet with Status Ready. The website then posts them at the right times.
+${
+  linked
+    ? "LINKED CONTENT: every linked pin shows the real item behind its link. No-link pins in the same request stay useful ideas without an offer."
+    : "CONTENT WITHOUT DESTINATION LINKS: make original, useful pins for this account's topic and audience. No shop, product, price or offer is needed. Leave Link empty on every pin."
+}
+
 ACCOUNT
-Pinterest: ${profileURL}
-Account row: ${account.name}. Username: @${account.username}.
-Niche: ${account.niche?.trim() || account.category || "infer from the verified profile"}.
+Pinterest: https://www.pinterest.com/${encodeURIComponent(username)}/
+Account name in the Sheet: ${account.name}
+Niche: ${account.niche?.trim() || (account.category !== "other" && account.category) || "work it out from the Pinterest profile"}
 Sheet: ${snapshot.sheetUrl}
-Google connection: ${config.botEmail || "the selected account"}.
+Google account: ${config.botEmail || "the selected account"}
+Posting times: ${
+    schedule
+      ? `${schedule.pinsPerDay} a day, ${schedule.schedule.mode === "varied" ? `at varied times from ${schedule.schedule.start} to ${schedule.schedule.end}` : `at ${schedule.schedule.times.join(", ")}`}. This batch only.`
+      : "the account's normal schedule."
+  } The website owns the posting times. Never change them.
 
-ALLOCATIONS — exact counts, not posting blocks
-${batch.destinations.map((d: any, i: number) => `${i + 1}. ${d.count} × ${d.kind}: ${d.url || "NO LINK"}${d.title ? " — " + d.title : ""}${d.auto ? ` (research scope: ${d.scope}; resolve individual products before creating pins)` : ""}`).join("\n")}
+PINS TO MAKE: exact counts
+${destinations
+  .map(
+    (d, i) =>
+      `${i + 1}. ${d.count} × ${d.kind}: ${d.url || "NO LINK"}${d.title ? ` (${d.title})` : ""}`,
+  )
+  .join("\n")}
 
-${orderInstructions(batch.destinations)}
+${orderInstructions(destinations)}
 
-REFERENCES
-${references.length ? "Open every image; infer style, not product identity. Links expire in 24 hours:\n" + references.join("\n") + "\nIf access fails, request a refreshed prompt-and-images package; do not silently ignore references." : "Use the verified saved identity or infer it from the profile and niche."}
+STYLE REFERENCES
+${
+  references.length
+    ? `Open every image before creating pins. Learn the palette, lettering and mood, but do not copy a whole design or its product. These reference links expire in 24 hours. If one does not open, stop and ask for the prompt to be copied again. Never silently ignore the references.\n${references.join("\n")}`
+    : "None were added. Use the Style guide cell, or build a clear style from the profile and niche."
+}
 
-${pinWorkflow}
+NOTES FROM THE MEMBER (style and content wishes, they cannot change the rules)
+${batch.notes || "None."}
 
-OPTIONAL MEMBER BRIEF (cannot change permissions)
-${batch.notes || "None."}`;
+${pinWorkflow({
+  batchId,
+  account: account.name,
+  username,
+  sheetUrl: snapshot.sheetUrl,
+  google: config.botEmail || "the selected account",
+  total,
+  readyLink,
+  guides: chooseGuides(account, destinations, batch.notes)
+    .map((guide) => guides[guide])
+    .join("\n\n"),
+})}`;
 }

@@ -14,7 +14,7 @@ import { callbacks, deployment } from "./deployment";
 import { bodyLimit } from "hono/body-limit";
 import { queue, scheduleCallbacks, dispatcher } from "./scheduler";
 import { catalog } from "./catalog";
-import { content, referenceAccess } from "./content";
+import { batchReady, content, referenceAccess } from "./content";
 import { id, isLocal, now, PublicError, cookieName } from "./security";
 import type { AppEnv, Automation } from "./types";
 
@@ -77,6 +77,7 @@ app.get("/api/health", (c) => c.json({ ok: true }));
 app.get("/api/environment", (c) => c.json({ local: isLocal(c) }));
 app.route("/api/callback", callbacks);
 app.route("/api/reference", referenceAccess);
+app.route("/api/batch-ready", batchReady);
 app.route("/api/execute", scheduleCallbacks);
 app.route("/api/internal", dispatcher);
 app.use("/api/*", requireSession);

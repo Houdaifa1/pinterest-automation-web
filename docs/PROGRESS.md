@@ -525,3 +525,18 @@ The live owner queue is reconnected on its original flow and Sheet. The owner's 
 
 - Owner asked for a link to houdaifa.dev in the footer. It replaces the plain "Automation" label with "Automation, made by Houdaifa Drahm".
 - Proof: runtime and flow tests pass, production build passes, checked at 1280px and 390px with no horizontal overflow.
+
+## 24 December 2026: posting stopped after 30 days, slow status, new prompts
+
+- Owner report: a copied prompt made and saved 37 pins, but none was posted.
+- Cause: the website started every post by repeating the first run of the flow. Activepieces deletes runs after 30 days and then answers 410. From day 30 every start failed, for every automation. A second check compared the open editor draft with our version, marked the automation as changed and stopped it, while opening the page set it back to running, so nobody saw it.
+- Fix: `server/run-start.ts` moves to a newer finished run before the saved one is 7 days old, and tries up to 3 recent runs when one is refused. The nightly maintenance run always leaves a fresh one, so no flow has to change. Only the published version is compared.
+- Failed starts now wait and try again for up to 3 hours with the real reason (no credits, key, no run). A flow that fails before posting is started 3 times at most. Claims stay atomic, so a restart cannot post the same slot twice.
+- A failed settings update no longer stops a working automation. An open draft in the editor is never overwritten; the page says what to do.
+- Queue: one Refresh that reads the Sheet, a read by itself when the page opens and the last one is older than 10 minutes, one clear line about posting with one button, and the same reason on the home page. Post now and Refresh say when nothing started.
+- The minute check looks in our own database first and calls Activepieces only when something is due. Members are checked 8 at a time.
+- A batch finished late in the day can still get a time that day. Times that pass while paused stay skipped.
+- Prompt revision 2026-12-24.1: numbered steps, exact tab, folder, file and column names, own guides for crochet, food, home, printables, DIY and other topics, and a private link that tells the website the pins are Ready. Older saved requests get the same prompt.
+- Migration 0013 adds `automations.seed_at` and `schedule_jobs.attempts`. It only adds columns.
+- Proof: 133 runtime, 12 flow and 41 engine checks and the production build pass. Locally, the real website and the real imported flow code ran against stand-in Google, Pinterest and Activepieces services: setup, one crochet and one recipe pin from prompt to posted, the 30 day failure with and without a newer run, an open draft and missing credits. Queue and home were checked at 1200 and 375 px.
+- Not done yet: release, a real crochet pin and a real recipe pin on the owner's accounts, and pictures made from the new prompt.

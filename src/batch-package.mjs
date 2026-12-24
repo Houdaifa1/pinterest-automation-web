@@ -63,14 +63,14 @@ export async function downloadBatch(batch) {
       )
       .replace(
         /These reference links expire in 24 hours\.[^]*?Never silently ignore the references\./,
-        "Open every attached image before creating pins. Never silently ignore the references.",
+        "Never silently ignore the references.",
       );
   const files = [
     { name: "prompt.txt", bytes: encoder.encode(prompt) },
     {
       name: "README.txt",
       bytes: encoder.encode(
-        "1. Unzip this folder.\n2. Attach the reference JPG images to your Codex conversation.\n3. Paste prompt.txt into the same conversation.\n4. Review the pins before filling your Sheet.\n",
+        "1. Unzip this folder.\n2. Attach the reference JPG images to your Codex conversation.\n3. Paste prompt.txt into the same conversation and send it.\n4. Codex saves the pins in your Sheet and sets them Ready. They post at your posting times.\n",
       ),
     },
   ];
