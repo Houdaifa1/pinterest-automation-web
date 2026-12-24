@@ -34,6 +34,9 @@ import {
 import "@fontsource-variable/geist";
 import "@fontsource-variable/geist-mono";
 import "./styles.css";
+import { rememberAccount, useAccountChoice } from "./account-choice";
+import { copyText } from "./copy-text";
+import { PromptList, promptProgress } from "./prompt-list";
 import { api, ApiError, setCSRF } from "./api";
 import { Queue } from "./queue";
 import { BatchSchedulePicker } from "./batch-schedule";
@@ -642,7 +645,12 @@ function Home() {
                     {(a.config.accounts || []).map((account) => (
                       <div key={account.id}>
                         <span className="pinterest-mark">P</span>
-                        <bdi>@{account.username}</bdi>
+                        <Link
+                          className="account-open"
+                          to={`/automations/${a.id}/${a.deployed ? `summary?account=${encodeURIComponent(account.id)}` : "setup"}`}
+                        >
+                          <bdi>@{account.username}</bdi>
+                        </Link>
                         {(() => {
                           const summary = a.queueSummary?.find(
                             (s) => s.accountId === account.id,
@@ -2463,7 +2471,8 @@ function AccountCard({
   flush: () => Promise<void>;
   apply?: () => Promise<boolean>;
 }) {
-  const { t } = useWorkspace();
+  const { t } = useWorkspace(),
+    automationId = useLocation().pathname.split("/")[2];
   const [expanded, setExpanded] = useState(false),
     [value, setValue] = useState(account),
     [working, setWorking] = useState(false),
@@ -2520,23 +2529,34 @@ function AccountCard({
             {account.on ? "Posting on" : "Posting off"}
           </span>
         </div>
-        <button
-          onClick={() => {
-            if (
-              expanded &&
-              dirty &&
-              !window.confirm("Discard unsaved account changes?")
-            )
-              return;
-            setValue(account);
+        <div className="account-actions">
+          {apply && (
+            <Link
+              className="button"
+              to={`/automations/${automationId}/pins?account=${encodeURIComponent(account.id)}`}
+            >
+              Make pins
+            </Link>
+          )}
+          <button
+            onClick={() => {
+              if (!expanded) rememberAccount(automationId, account.id);
+              if (
+                expanded &&
+                dirty &&
+                !window.confirm("Discard unsaved account changes?")
+              )
+                return;
+              setValue(account);
 
-            setExpanded(!expanded);
-            setError(null);
-          }}
-          aria-expanded={expanded}
-        >
-          {expanded ? "Hide settings" : "Settings"}
-        </button>
+              setExpanded(!expanded);
+              setError(null);
+            }}
+            aria-expanded={expanded}
+          >
+            {expanded ? "Hide settings" : "Settings"}
+          </button>
+        </div>
       </div>
       {expanded && (
         <div className="account-body">
@@ -2917,8 +2937,11 @@ function History({
               <bdi>@{batch.username}</bdi> · {batch.total}
             </strong>
             <p>
-              {new Date(batch.createdAt * 1000).toLocaleString(language)} ·{" "}
-              {batch.copies} {t("copies")}
+              Made {new Date(batch.createdAt * 1000).toLocaleString(language)}
+              {batch.copiedAt
+                ? `, copied ${new Date(batch.copiedAt * 1000).toLocaleString(language)}`
+                : ", not copied yet"}
+              {promptProgress(batch) && `. ${promptProgress(batch)}`}
             </p>
           </div>
           <div className="button-row">
@@ -3078,34 +3101,29 @@ function Pins({
   );
   const location = useLocation();
   const preset = location.state as any;
-  const [accountId, setAccountId] = useState(
-      preset?.accountId || draft.accounts[0]?.id || "",
-    ),
-    [links, setLinks] = useState(""),
+  const [accountId, setAccountId] = useAccountChoice(
+    automation.id,
+    draft.accounts,
+    preset?.accountId,
+  );
+  const [links, setLinks] = useState(""),
+    [version, setVersion] = useState(0),
     [kinds, setKinds] = useState<Record<string, LinkKind>>({}),
     [count, setCount] = useState<number | "">(10),
     [detailed, setDetailed] = useState(false),
     [sources, setSources] = useState<any[]>([]),
     [notes, setNotes] = useState(""),
     [selected, setSelected] = useState<any>(null),
-    [copied, setCopied] = useState(false),
     [blocked, setBlocked] = useState(false),
     [busy, setBusy] = useState(false),
     [error, setError] = useState<unknown>(null);
   const variant = useRef(preset?.variant);
+  const form = useRef<HTMLDivElement>(null);
   const key = `automation-request:${automation.id}:${accountId}`;
   const [loadedKey, setLoadedKey] = useState("");
   const withIds = (list: any[]) =>
     list.map((s) => ({ ...s, id: crypto.randomUUID() }));
-  useEffect(() => {
-    let stored: any = null;
-    try {
-      stored = JSON.parse(localStorage.getItem(key) || "null");
-    } catch {}
-    // "Make similar" opens the batch that was picked, not the last draft.
-    const similar =
-      preset?.variant && preset.accountId === accountId ? preset.input : null;
-    const saved = similar || stored;
+  const fill = (saved: any) => {
     const list =
       saved?.sources ||
       saved?.lines?.map((line: any) => ({
@@ -3134,6 +3152,17 @@ function Pins({
     setKinds(simple?.kinds || {});
     setNotes(saved?.notes || "");
     setBatchSchedule(saved?.postingSchedule || null);
+  };
+  useEffect(() => {
+    let stored: any = null;
+    try {
+      stored = JSON.parse(localStorage.getItem(key) || "null");
+    } catch {}
+    // "Make similar" opens the batch that was picked, not the last draft.
+    const similar =
+      preset?.variant && preset.accountId === accountId ? preset.input : null;
+    const saved = similar || stored;
+    fill(saved);
     setError(null);
     setSelected(null);
     setLoadedKey(key);
@@ -3196,9 +3225,9 @@ function Pins({
         throw new Error(
           "Your request is saved, but its posting times are not. Press the button again.",
         );
-      setCopied(false);
       setBlocked(false);
       setSelected(r.batch);
+      setVersion((v) => v + 1);
     } catch (e) {
       setError(e);
     } finally {
@@ -3206,21 +3235,23 @@ function Pins({
     }
   };
   const copy = async () => {
+    const batch = selected;
     try {
-      await navigator.clipboard.writeText(selected.prompt);
+      await copyText(batch.prompt);
     } catch {
       setBlocked(true);
       return;
     }
     setBlocked(false);
-    setCopied(true);
+    setSelected({ ...batch, copiedAt: Math.floor(Date.now() / 1000) });
     notify("Prompt copied. Now paste it in Codex.");
-    // This only counts copies. The member already has the prompt.
+    // This only remembers the copy. The member already has the prompt.
     await api(
-      `/api/automations/${automation.id}/batches/${selected.id}/copy`,
+      `/api/automations/${automation.id}/batches/${batch.id}/copy`,
       "POST",
       {},
     ).catch(() => {});
+    setVersion((v) => v + 1);
   };
   return (
     <section className="content-workspace">
@@ -3249,7 +3280,7 @@ function Pins({
                 : "Finish setup first, then make your pins here."}
             </Notice>
           )}
-          <div className="panel pin-form">
+          <div className="panel pin-form" ref={form}>
             {draft.accounts.length > 1 ? (
               <Field label="Pinterest account">
                 <select
@@ -3425,6 +3456,25 @@ function Pins({
                 : "Choose how many pins you want"}
             </p>
           </div>
+          <PromptList
+            automationId={automation.id}
+            accountId={accountId}
+            username={chosen?.username || ""}
+            timeZone={draft.timeZone}
+            version={version}
+            open={(batch, stopped = false) => {
+              setBlocked(stopped);
+              setSelected(batch);
+            }}
+            onCopied={() => notify("Prompt copied. Now paste it in Codex.")}
+            similar={(batch) => {
+              variant.current = crypto.randomUUID();
+              fill(batch.input);
+              setError(null);
+              form.current?.scrollIntoView({ block: "start" });
+              notify("The form is filled in. Press Get my prompt.");
+            }}
+          />
           <details className="panel creative-options">
             <summary>
               More options <span className="muted">Optional</span>
@@ -3484,9 +3534,15 @@ function Pins({
                       className="primary copy-prompt"
                       onClick={() => void copy()}
                     >
-                      {copied ? <Check size={16} /> : null}
-                      {copied ? "Copied. Copy again" : "Copy prompt"}
+                      {selected.copiedAt ? <Check size={16} /> : null}
+                      {selected.copiedAt ? "Copy again" : "Copy prompt"}
                     </button>
+                    {selected.copiedAt && !blocked && (
+                      <p className="prompt-copied" role="status">
+                        Copied {slotTime(selected.copiedAt, draft.timeZone)}.
+                        You find it again under Your prompts.
+                      </p>
+                    )}
                     {blocked && (
                       <p role="alert">
                         Your browser blocked the copy. Tap the text below,
@@ -3497,7 +3553,9 @@ function Pins({
                   <li>Paste it in Codex and send it.</li>
                   <li>
                     That is all. The pins show in your{" "}
-                    <Link to={`/automations/${automation.id}/summary`}>
+                    <Link
+                      to={`/automations/${automation.id}/summary?account=${encodeURIComponent(accountId)}`}
+                    >
                       Queue
                     </Link>{" "}
                     and post by themselves.

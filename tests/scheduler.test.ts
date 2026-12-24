@@ -956,3 +956,147 @@ it("fallback restores edited default times and removals after a batch reuses the
     after.daySlots.filter((j: any) => j.account_id === "other-profile"),
   ).toEqual(others);
 });
+
+it("keeps small pictures for waiting pins only, and asks for the missing ones", async () => {
+  const { a, callback, request } = await setup();
+  const pin = (id: string, status: string, extra = {}) => ({
+    id,
+    status,
+    title: "Bag",
+    description: "",
+    link: "",
+    media: `${id}.jpg`,
+    board: "Bags",
+    batch: "batch",
+    pinUrl: "",
+    postedAt: "",
+    error: "",
+    keywords: "#crochet",
+    ...extra,
+  });
+  const snapshot = async (pins: any[]) =>
+    (
+      (await (
+        await callback("snapshot", {
+          accounts: [
+            {
+              name: "profile",
+              complete: true,
+              counts: { Ready: pins.length },
+              pins,
+            },
+          ],
+        })
+      ).json()) as any
+    ).pictures.profile;
+  const jpeg = btoa(String.fromCharCode(0xff, 0xd8, 0xff, 1, 2, 3));
+  const send = (pinId: string, data = jpeg, media = `${pinId}.jpg`) =>
+    callback("picture", { account: "profile", pinId, media, data });
+  const waiting = [pin("one", "Ready"), pin("two", "Draft")];
+  expect(await snapshot([...waiting, pin("old", "Done")])).toEqual([
+    "one",
+    "two",
+  ]);
+  expect(await (await send("one")).json()).toEqual({ saved: true });
+  // Posted pins, unknown pins, another file and things that are no picture are refused.
+  expect(await (await send("old")).json()).toEqual({ saved: false });
+  expect(await (await send("nobody")).json()).toEqual({ saved: false });
+  expect(await (await send("two", jpeg, "x.jpg")).json()).toEqual({
+    saved: false,
+  });
+  expect((await send("two", btoa("<script>"))).status).toBe(400);
+  expect(await snapshot(waiting)).toEqual(["two"]);
+  const url = `/api/automations/${a.id}/pictures/profile/one`;
+  const shown = await request(url);
+  expect(shown.status).toBe(200);
+  expect(shown.headers.get("Content-Type")).toBe("image/jpeg");
+  expect(shown.headers.get("Cache-Control")).toBe("private, max-age=86400");
+  const missing = await request(
+    `/api/automations/${a.id}/pictures/profile/two`,
+  );
+  expect(missing.status).toBe(404);
+  expect(missing.headers.get("Cache-Control")).toBe("no-store");
+  // Nobody can open it without being signed in as its owner.
+  expect((await app.request(origin + url, {}, env)).status).toBe(401);
+  // A changed file needs a new picture, and a posted pin gives its space back.
+  expect(
+    await snapshot([pin("one", "Ready", { media: "new.jpg" }), waiting[1]]),
+  ).toEqual(["one", "two"]);
+  await send("two");
+  await snapshot([pin("two", "Done")]);
+  expect(
+    (
+      await env.DB.prepare(
+        "SELECT count(*) AS n FROM pin_pictures",
+      ).first<any>()
+    ).n,
+  ).toBe(0);
+});
+it("shows Pinterest's own picture and tags for this account's posted pins only", async () => {
+  const { a, callback, request } = await setup();
+  await callback("snapshot", {
+    accounts: [
+      {
+        name: "profile",
+        complete: true,
+        counts: { Done: 1 },
+        pins: [
+          {
+            id: "posted",
+            status: "Done",
+            title: "Bag",
+            description: "",
+            link: "",
+            media: "a.jpg",
+            board: "Bags",
+            batch: "batch",
+            pinUrl: "https://www.pinterest.com/pin/123456789/",
+            postedAt: "2026-12-24 17:09",
+            error: "",
+          },
+        ],
+      },
+    ],
+  });
+  const asked: string[] = [];
+  let answer: () => Response = () =>
+    Response.json({
+      data: [
+        {
+          description: "A bag. #crochet #bag #crochet",
+          images: { "236x": { url: "https://i.pinimg.com/236x/a/b/c.jpg" } },
+        },
+      ],
+    });
+  vi.stubGlobal("fetch", async (url: any) => {
+    asked.push(String(url));
+    return answer();
+  });
+  const get = (pins: string) =>
+    request(`/api/automations/${a.id}/posted/profile?pins=${pins}`);
+  expect(await (await get("123456789,999999999")).json()).toEqual({
+    pins: {
+      "123456789": {
+        image: "https://i.pinimg.com/474x/a/b/c.jpg",
+        tags: ["#crochet", "#bag"],
+      },
+    },
+  });
+  expect(asked).toHaveLength(1);
+  expect(asked[0]).not.toContain("999999999");
+  expect(await (await get("999999999")).json()).toEqual({ pins: {} });
+  expect(asked).toHaveLength(1);
+  // A picture from any other website is not used.
+  answer = () =>
+    Response.json({
+      data: [
+        { images: { "236x": { url: "https://evil.example/236x/a.jpg" } } },
+      ],
+    });
+  expect(await (await get("123456789")).json()).toEqual({ pins: {} });
+  answer = () => new Response("down", { status: 500 });
+  const failed = await get("123456789");
+  expect(failed.status).toBe(503);
+  expect(failed.headers.get("Cache-Control")).toBe("no-store");
+  vi.unstubAllGlobals();
+});

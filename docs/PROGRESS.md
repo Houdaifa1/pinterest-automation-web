@@ -567,4 +567,17 @@ The live owner queue is reconnected on its original flow and Sheet. The owner's 
 - Home, printables, DIY and other topics now have a guide as complete as crochet and food: what to read first, what must stay the same, photo look, 10 formats, headlines, description facts, boards, and rules for pins without a link. Other topics add short rules for fashion, travel, garden, pets, parenting, money, health and quotes.
 - Before and after pins need the page's real photos. Prompt revision 2026-12-24.2, so saved requests get the new text when opened.
 - A test keeps all six guides equally complete. Every category stays under 17000 characters.
-- Not done yet: release, and pictures made from any of these prompts.
+- Released 034c55c through GitHub run 51647366804. No pictures were made from these prompts yet.
+
+## 24 December 2026: daily database limit, chosen account, prompts and pin view
+
+- Outage: in the evening every page with data failed and posting stopped. Cloudflare D1 free plan allows 5 million rows read a day and 5.49 million were read in 24 hours. It starts again at midnight UTC.
+- Cause: a check that runs every minute read all past posts of an automation because the table had no index for it (about 4 million a day, there before). Release b35600a added two more checks like it (1.5 million that day) and pushed it over. The open queue page read thousands of rows on every refresh too.
+- Fix: migration 0014 adds three indexes, the minute check and the queue page only read what they need, and a day that is already planned is not planned again. With 2,000 old posts one minute reads 21 rows, before 4,019. A test keeps the minute check, the home page and the queue page under a fixed number of rows.
+- If the limit is ever reached again, the page says so and when it works again.
+- The chosen account stays on Queue, Make pins and Pinterest accounts, also after a reload. Before, Make pins always opened the first account. Accounts on the home page open their own queue.
+- Make pins lists the prompts of the account: when it was copied, how many of its pins are in the queue, Open, Copy again, and Make similar when all its pins exist.
+- The queue is a wall of pins with picture, time, title, board and tags. A pin opens with its full text, link and actions.
+- Posted pins use Pinterest's public picture and tags. Waiting pins need a flow with the new engine, which sends tags and small previews after posting is confirmed. Older flows show an Update button in the queue. Previews are stored in pin_pictures (migration 0015), 200 for each account at most, and removed after posting.
+- Tested locally by upgrading today's live version with data in it, on a phone and a computer size. Not tested: previews from the real Google Drive.
+- Not released yet. Release only after midnight UTC, because the database refuses changes while the limit is reached.

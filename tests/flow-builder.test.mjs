@@ -556,8 +556,70 @@ for (const alerts of [true, false])
         "Pin ID": "future-ready",
         Status: "Ready",
         "Publish after": "2099-01-01 10:00",
+        Keywords: "crochet bag, summer bag",
       };
       rows.push(rows[0].map((h) => next[h] || ""));
+      // The website asks for one missing picture and gets it after the queue is saved.
+      const order = [],
+        pictures = [],
+        thumbnail = "https://lh3.googleusercontent.com/drive-storage/abc=s220",
+        inner = globalThis.fetch;
+      let googleToken = "",
+        broken = false;
+      [...w.files.values()].find((f) => f.name === "test.jpg").thumbnailLink =
+        thumbnail;
+      globalThis.fetch = async (url, opts) => {
+        const path = String(url);
+        if (path === thumbnail.replace("s220", "s480")) {
+          googleToken = opts.headers.Authorization;
+          if (broken) throw new Error("Google did not answer");
+          return new Response(Buffer.from([0xff, 0xd8, 0xff, 0x00]));
+        }
+        if (path.endsWith("/picture")) {
+          order.push("picture");
+          pictures.push(JSON.parse(opts.body));
+          return Response.json({ saved: true });
+        }
+        if (path.endsWith("/snapshot")) {
+          order.push("snapshot");
+          snapshot = JSON.parse(opts.body);
+          return Response.json({
+            ok: true,
+            pictures: { testprofile: ["future-ready"] },
+          });
+        }
+        return inner(url, opts);
+      };
+      const refresh = async () =>
+        (await load(status)).code({
+          google: { access_token: w.tokens.google },
+          config: prep.settings.input.config,
+          spreadsheet: prepared.spreadsheet,
+          jobs: [],
+          commands: [],
+        });
+      await refresh();
+      assert.deepEqual(order, ["snapshot", "picture"]);
+      assert.equal(googleToken, `Bearer ${w.tokens.google}`);
+      assert.equal(pictures[0].pinId, "future-ready");
+      assert.equal(pictures[0].media, "test.jpg");
+      assert.equal(
+        snapshot.accounts[0].pins[0].keywords,
+        "#crochetbag #summerbag",
+      );
+      // A picture that cannot be read never stops the queue from being saved.
+      broken = true;
+      snapshot = null;
+      await refresh();
+      assert.equal(pictures.length, 1);
+      // The Google login is never sent to another website.
+      broken = false;
+      googleToken = "";
+      [...w.files.values()].find((f) => f.name === "test.jpg").thumbnailLink =
+        "https://example.com/google.com/x=s220";
+      await refresh();
+      assert.equal(googleToken, "");
+      globalThis.fetch = inner;
       await (
         await load(status)
       ).code({

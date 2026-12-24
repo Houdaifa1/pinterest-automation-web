@@ -1421,54 +1421,6 @@ footer {
   grid-template-columns: minmax(0, 1fr) 320px;
   gap: 24px;
 }
-.queue-pins {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 18px;
-}
-.pin-item {
-  overflow: hidden;
-}
-.pin-cover {
-  aspect-ratio: 1.25;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  justify-content: center;
-  gap: 12px;
-  padding: 24px;
-  background: #151515;
-}
-.pin-cover span {
-  font-size: 11px;
-  border: 1px solid #555;
-  padding: 3px 8px;
-  border-radius: 20px;
-}
-.pin-cover strong {
-  font-size: 20px;
-  line-height: 1.3;
-  letter-spacing: -0.5px;
-}
-.pin-cover small {
-  color: var(--muted);
-}
-.pin-detail {
-  padding: 18px;
-}
-.pin-detail p {
-  font-size: 12px;
-  overflow-wrap: anywhere;
-  margin: 12px 0;
-}
-.pin-detail .button-row {
-  gap: 6px;
-}
-.pin-detail button,
-.pin-detail .button {
-  font-size: 12px;
-  padding: 8px 12px;
-}
 .upcoming-plan {
   padding: 20px;
   align-self: start;
@@ -1493,9 +1445,6 @@ footer {
 @media (max-width: 800px) {
   .queue-content {
     grid-template-columns: 1fr;
-  }
-  .upcoming-plan {
-    order: -1;
   }
   .queue-stats {
     grid-template-columns: repeat(2, 1fr);
@@ -1527,9 +1476,6 @@ footer {
   .queue-toolbar .field {
     min-width: 0;
     width: 100%;
-  }
-  .queue-pins {
-    grid-template-columns: 1fr;
   }
   .queue-stats > div {
     padding: 18px;
@@ -1579,20 +1525,14 @@ footer {
 .profile-list .home-queue-summary {flex-basis:100%;display:flex;}
 .next-post-summary {display:flex;flex-direction:column;gap:10px;padding:24px;}
 .next-post-summary > strong {font-size:30px;letter-spacing:-1px;font-weight:500;}
-.next-post-summary small,.pin-detail small {color:var(--muted);}
+.next-post-summary small {color:var(--muted);}
 .queue-filters {display:flex;flex-wrap:wrap;gap:8px;margin-bottom:20px;}
 .queue-filters button[aria-pressed=true] {background:#fafafa;color:#090909;}
 .queue-pins {display:flex;flex-direction:column;gap:10px;}
-.pin-item {display:grid;grid-template-columns:48px minmax(0,1fr);overflow:hidden;}
-.pin-item .pin-cover {min-height:0;background:#111;display:flex;align-items:flex-start;justify-content:center;padding:22px 8px;aspect-ratio:auto;}
-.pin-item .pin-cover strong {font-size:18px;color:var(--muted);}
-.pin-item .pin-detail {padding:18px;min-width:0;}
-.pin-detail h4 {font-size:16px;margin:8px 0;line-height:1.5;font-weight:500;}
-.pin-slot {display:block;font-size:14px;font-weight:500;margin-bottom:8px;}
 .slot-result {display:flex;flex-direction:column;gap:5px;padding:14px 0;border-bottom:1px solid var(--line);font-size:13px;}
 .slot-result strong {font-weight:500;}
 .upcoming-plan h3:not(:first-child) {margin-top:28px;}
-@media(max-width:480px) {.next-post-summary>strong{font-size:25px;}.pin-item{grid-template-columns:32px minmax(0,1fr);}.pin-item .pin-detail{padding:12px;}.queue-filters{gap:5px;}.queue-filters button{padding-inline:10px;}}
+@media(max-width:480px) {.next-post-summary>strong{font-size:25px;}.queue-filters{gap:5px;}.queue-filters button{padding-inline:10px;}}
 .slot-editor {display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;border-bottom:1px solid var(--line);padding:12px 0;font-size:13px;}
 .slot-editor > button {padding-inline:10px;font-size:12px;}
 .slot-edit-fields {display:flex;flex-wrap:wrap;gap:8px;width:100%;min-width:0;}
@@ -1667,3 +1607,71 @@ footer {
 .wizard .notice p { margin:0 0 10px; }
 @media(max-width:480px) { .link-list li { grid-template-columns:minmax(0,1fr) auto; } .link-list li > span { grid-column:1/-1; } }
 textarea.prompt-preview { width:100%; resize:vertical; }
+
+/* Queue as a wall of pins, in posting order from left to right. */
+.queue-pins { display:flex; flex-direction:column; gap:20px; }
+.pin-grid { list-style:none; margin:0; padding:0; display:grid; grid-template-columns:repeat(auto-fill,minmax(180px,1fr)); gap:24px 16px; }
+.pin-card { display:flex; flex-direction:column; align-items:stretch; justify-content:flex-start; gap:6px; width:100%; height:100%; padding:0; border:0; border-radius:16px; background:none; text-align:start; font-weight:400; white-space:normal; cursor:pointer; }
+.pin-card:hover { background:none; }
+.pin-card:hover .pin-picture::after { background:#0004; }
+.pin-card:focus-visible { outline:2px solid var(--blue); outline-offset:4px; }
+.pin-picture { position:relative; display:block; aspect-ratio:2/3; border-radius:16px; overflow:hidden; background:var(--soft); }
+.pin-picture::after { content:""; position:absolute; inset:0; transition:background .15s; pointer-events:none; }
+.pin-picture img { display:block; width:100%; height:100%; object-fit:cover; }
+.pin-blank { display:grid; place-items:center; height:100%; color:#555; }
+.pin-grid.plain .pin-picture { aspect-ratio:3/2; }
+.pin-number, .pin-state { position:absolute; top:10px; z-index:1; border-radius:20px; font-size:12px; font-weight:600; line-height:1; padding:7px 10px; font-variant-numeric:tabular-nums; }
+.pin-number { inset-inline-start:10px; background:#fff; color:#111; }
+.pin-state { inset-inline-end:10px; background:#111d; color:#fff; }
+.pin-card .pin-time { margin-top:6px; font-size:13px; font-weight:600; color:var(--ink); }
+.pin-title { font-size:14px; line-height:1.4; color:var(--ink); display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; }
+.pin-board { font-size:12px; color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.pin-tags { display:flex; flex-wrap:wrap; gap:4px 8px; margin:0; font-size:12px; line-height:1.4; color:var(--blue); overflow-wrap:anywhere; }
+.pin-problem { font-size:12px; line-height:1.4; color:var(--red); }
+.pin-closeup { width:min(860px,calc(100vw - 32px)); border-radius:24px; display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.1fr); }
+.pin-closeup .pin-picture { border-radius:0; align-self:start; }
+.pin-closeup .pin-story { padding:28px; display:flex; flex-direction:column; gap:14px; min-width:0; }
+.pin-story > * { margin:0; }
+.pin-story h2 { font-size:22px; line-height:1.3; padding-inline-end:36px; }
+.pin-story .pin-time { font-size:14px; color:var(--muted); padding-inline-end:36px; }
+.pin-story .pin-text { font-size:15px; line-height:1.6; white-space:pre-line; overflow-wrap:anywhere; }
+.pin-story .pin-tags { font-size:14px; }
+.pin-story dl { display:grid; grid-template-columns:auto minmax(0,1fr); gap:8px 16px; font-size:14px; }
+.pin-story dt { color:var(--muted); }
+.pin-story dd { margin:0; overflow-wrap:anywhere; }
+.pin-story dd a { text-decoration:underline; }
+.pin-close { position:absolute; z-index:2; top:16px; inset-inline-end:16px; min-width:40px; min-height:40px; padding:8px; border:0; border-radius:50%; background:var(--soft); }
+.queue-update { display:flex; align-items:center; justify-content:space-between; gap:16px; padding:14px 16px; margin-bottom:20px; border:1px solid var(--line); border-radius:12px; }
+.queue-update p { margin:0; font-size:14px; }
+.account-actions { display:flex; gap:8px; margin-inline-start:auto; }
+.account-open { position:relative; z-index:2; padding:4px 0; }
+.account-open:hover { text-decoration:underline; }
+/* Prompts stay here after they are copied. */
+.prompt-list { padding:20px; margin-bottom:16px; }
+.prompt-list .section-heading { margin-bottom:4px; }
+.prompt-list h3 { margin:0; }
+.prompt-list ul { list-style:none; margin:0; padding:0; }
+.prompt-list li { display:flex; align-items:center; justify-content:space-between; gap:16px; padding:14px 0; border-bottom:1px solid var(--line); }
+.prompt-list li:last-child { border-bottom:0; padding-bottom:0; }
+.prompt-list .button-row { flex-shrink:0; flex-wrap:nowrap; }
+.prompt-about { min-width:0; display:grid; gap:4px; }
+.prompt-about > span { font-size:13px; color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.prompt-about small { display:flex; flex-wrap:wrap; gap:4px 12px; font-size:13px; color:var(--muted); }
+.prompt-copied { display:inline-flex; align-items:center; gap:5px; color:var(--green); font-size:13px; }
+.prompt-waiting { color:var(--ink); }
+.prompt-steps .prompt-copied { display:flex; margin:10px 0 0; }
+.pin-form { scroll-margin-top:20px; }
+@media(max-width:640px) {
+  .pin-grid { grid-template-columns:repeat(2,minmax(0,1fr)); gap:20px 10px; }
+  .pin-closeup { grid-template-columns:1fr; border-radius:20px; }
+  .pin-closeup .pin-picture { max-height:60dvh; aspect-ratio:auto; }
+  .pin-closeup .pin-picture img { object-fit:contain; max-height:60dvh; }
+  .pin-closeup .pin-blank { min-height:180px; }
+  .pin-closeup .pin-story { padding:20px; }
+  .account-heading { flex-wrap:wrap; }
+  .account-actions { flex-basis:100%; }
+  .account-actions > * { flex:1; }
+  .queue-update { flex-direction:column; align-items:stretch; }
+  .prompt-list li { flex-direction:column; align-items:stretch; }
+  .prompt-list .button-row > button { flex:1; }
+}

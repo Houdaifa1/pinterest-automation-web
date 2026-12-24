@@ -223,7 +223,7 @@ const drive = {
     let pageToken = '';
     do {
       const q = `'${folderId}' in parents and trashed = false`;
-      const res = await http('Google Drive', `${DRIVE}/files?q=${encodeURIComponent(q)}&fields=nextPageToken,files(id,name,mimeType,size,imageMediaMetadata(width,height),videoMediaMetadata(width,height,durationMillis))&pageSize=1000${pageToken ? `&pageToken=${pageToken}` : ''}`, { token });
+      const res = await http('Google Drive', `${DRIVE}/files?q=${encodeURIComponent(q)}&fields=nextPageToken,files(id,name,mimeType,size,thumbnailLink,imageMediaMetadata(width,height),videoMediaMetadata(width,height,durationMillis))&pageSize=1000${pageToken ? `&pageToken=${pageToken}` : ''}`, { token });
       files.push(...(res.files || []));
       pageToken = res.nextPageToken || '';
     } while (pageToken);

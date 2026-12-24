@@ -5,6 +5,8 @@ import { ArrowRight, Clock, RefreshCw } from "lucide-react";
 import { api, ApiError } from "./api";
 import { QueuedBatchSchedule } from "./batch-schedule";
 import { PinProgress } from "./pin-progress";
+import { PinGrid, usePosted, type QueuePin } from "./pin-grid";
+import { useAccountChoice } from "./account-choice";
 import {
   plannedPins,
   slotTime,
@@ -42,18 +44,21 @@ export function Queue({
   const [data, setData] = useState<any>(null),
     [error, setError] = useState<unknown>(null),
     [working, setWorking] = useState(false),
-    [accountId, setAccountId] = useState(config.accounts[0]?.id || ""),
     [selected, setSelected] = useState<any>(null),
     [patch, setPatch] = useState<any>({}),
     [notice, setNotice] = useState(""),
     [filter, setFilter] = useState("Ready"),
-    [visible, setVisible] = useState(50),
+    [visible, setVisible] = useState(24),
     [moving, setMoving] = useState<any>(null),
     [moveTime, setMoveTime] = useState(""),
     [moveError, setMoveError] = useState<unknown>(null),
     [day, setDay] = useState(() =>
       slotInput(Date.now() / 1000, config.timeZone).slice(0, 10),
     );
+  const [accountId, setAccountId] = useAccountChoice(
+    automation.id,
+    config.accounts,
+  );
   const loadId = useRef(0);
   const today = slotInput(Date.now() / 1000, config.timeZone).slice(0, 10);
   const chooseDay = (value: string) => {
@@ -197,9 +202,9 @@ export function Queue({
           ? `Updated ${age} min ago`
           : `Updated ${slotTime(snap.syncedAt, config.timeZone)}`;
   useEffect(() => {
-    if (!config.accounts.some((a) => a.id === accountId))
-      setAccountId(config.accounts[0]?.id || "");
-  }, [config.accounts, accountId]);
+    setVisible(24);
+    setSelected(null);
+  }, [accountId]);
   const plan = plannedPins(
     snap?.pins || [],
     future,
@@ -214,6 +219,34 @@ export function Queue({
         ? ["Draft", "Error", "Needs review", "Posting"].includes(p.status)
         : p.status === filter),
   );
+  const look = usePosted(automation.id, accountId, shown.slice(0, visible));
+  const when = (p: QueuePin) =>
+    planned.has(p.id)
+      ? slotTime(planned.get(p.id).planned_at, config.timeZone)
+      : p.status === "Done"
+        ? p.postedAt
+          ? `Posted ${wallTime(p.postedAt)}`
+          : "Posted"
+        : p.publishAfter
+          ? `Not before ${p.publishAfter}`
+          : p.status === "Ready"
+            ? automation.status === "paused" || !profile?.on
+              ? "Posting paused"
+              : "After your planned days"
+            : ({
+                Posting: "Posting now",
+                Draft: "Not approved yet",
+                "Needs review": "Not confirmed",
+                Skip: "Removed",
+              }[p.status] ?? "Not posted");
+  // Flows from before this version do not send pictures and tags of waiting pins.
+  const plainFlow =
+    data?.schedulerEnabled &&
+    ["running", "paused"].includes(automation.status) &&
+    (snap?.pins || []).some(
+      (p: any) =>
+        p.keywords === undefined && !["Done", "Skip"].includes(p.status),
+    );
   const recent = (data?.recent || [])
     .filter((j: any) => j.account_id === accountId)
     .slice(0, 8);
@@ -300,7 +333,7 @@ export function Queue({
         </div>
         <Link
           className="button primary"
-          to={`/automations/${automation.id}/pins`}
+          to={`/automations/${automation.id}/pins?account=${encodeURIComponent(accountId)}`}
         >
           Make pins
           <ArrowRight size={16} />
@@ -577,13 +610,27 @@ export function Queue({
                         aria-pressed={filter === value}
                         onClick={() => {
                           setFilter(value);
-                          setVisible(50);
+                          setVisible(24);
                         }}
                       >
                         {label}
                       </button>
                     ))}
                   </div>
+                  {plainFlow && filter !== "Done" && (
+                    <div className="queue-update" role="status">
+                      <p>
+                        Update once to see the pictures and tags of your waiting
+                        pins. Your pins and times stay the same.
+                      </p>
+                      <button
+                        disabled={busy || working}
+                        onClick={() => void action("deploy")}
+                      >
+                        {busy ? "Updating…" : "Update"}
+                      </button>
+                    </div>
+                  )}
                   {!shown.length ? (
                     <div className="empty">
                       <h3>
@@ -594,7 +641,7 @@ export function Queue({
                       {filter === "Ready" && (
                         <Link
                           className="button primary"
-                          to={`/automations/${automation.id}/pins`}
+                          to={`/automations/${automation.id}/pins?account=${encodeURIComponent(accountId)}`}
                         >
                           {total ? "Make pins" : "Make your first pins"}
                         </Link>
@@ -602,119 +649,38 @@ export function Queue({
                     </div>
                   ) : (
                     <div className="queue-pins">
-                      {shown.slice(0, visible).map((p: any, index: number) => (
-                        <article className="panel pin-item" key={p.id}>
-                          <div className="pin-cover">
-                            <strong>{index + 1}</strong>
-                          </div>
-                          <div className="pin-detail">
-                            <span className="eyebrow">
-                              {p.status}
-                              {p.productPaused ? " · Product paused" : ""}
-                            </span>
-                            <h4>{p.title || "Untitled pin"}</h4>
-                            <strong className="pin-slot">
-                              {planned.has(p.id)
-                                ? `Planned ${slotTime(planned.get(p.id).planned_at, config.timeZone)}`
-                                : p.status === "Done"
-                                  ? p.postedAt
-                                    ? `Posted ${wallTime(p.postedAt)}`
-                                    : "Posted"
-                                  : p.publishAfter
-                                    ? `Not before ${p.publishAfter}`
-                                    : p.status === "Ready"
-                                      ? automation.status === "paused" ||
-                                        !profile?.on
-                                        ? "Posting paused"
-                                        : "After current saved plan"
-                                      : "Not queued"}
-                            </strong>
-                            <small>
-                              {p.board || "Board not set"}
-                              {p.rowNumber ? ` · Sheet row ${p.rowNumber}` : ""}
-                            </small>
-                            <p>{p.link || "No destination link"}</p>
-                            {p.error && (
-                              <p className="image-error">{p.error}</p>
-                            )}
-                            <div className="button-row">
-                              {p.pinUrl &&
-                              /^https:\/\/(www\.)?pinterest\.com\/pin\/\d+\/?$/.test(
-                                p.pinUrl,
-                              ) ? (
-                                <a
-                                  className="button"
-                                  href={p.pinUrl}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                >
-                                  View pin
-                                </a>
-                              ) : (
-                                !["Posting", "Done"].includes(p.status) && (
-                                  <>
-                                    <button
-                                      disabled={stale || working}
-                                      onClick={() => {
-                                        setSelected(p);
-                                        setPatch({
-                                          title: p.title,
-                                          description: p.description,
-                                          link: p.link,
-                                        });
-                                      }}
-                                    >
-                                      Edit
-                                    </button>
-                                    {p.status === "Skip" ? (
-                                      <button
-                                        disabled={stale || working}
-                                        onClick={() =>
-                                          void command(p, { status: "Draft" })
-                                        }
-                                      >
-                                        Restore to review
-                                      </button>
-                                    ) : (
-                                      <>
-                                        <button
-                                          disabled={stale || working}
-                                          onClick={() => {
-                                            if (
-                                              window.confirm(
-                                                "Remove this unposted pin from the queue? It stays recoverable.",
-                                              )
-                                            )
-                                              void command(p, {
-                                                status: "Skip",
-                                              });
-                                          }}
-                                        >
-                                          Remove
-                                        </button>
-                                        {p.status === "Draft" && (
-                                          <button
-                                            disabled={stale || working}
-                                            onClick={() =>
-                                              void command(p, {
-                                                status: "Ready",
-                                              })
-                                            }
-                                          >
-                                            Approve
-                                          </button>
-                                        )}
-                                      </>
-                                    )}
-                                  </>
-                                )
-                              )}
-                            </div>
-                          </div>
-                        </article>
-                      ))}
+                      <PinGrid
+                        automationId={automation.id}
+                        accountId={accountId}
+                        pins={shown.slice(0, visible)}
+                        look={look}
+                        when={when}
+                        numbered={filter === "Ready"}
+                        plain={plainFlow && filter !== "Done"}
+                        version={snap.syncedAt}
+                        disabled={Boolean(stale) || working}
+                        act={(pin, what) => {
+                          if (what === "edit") {
+                            setSelected(pin);
+                            setPatch({
+                              title: pin.title,
+                              description: pin.description,
+                              link: pin.link,
+                            });
+                          } else if (what === "approve")
+                            void command(pin, { status: "Ready" });
+                          else if (what === "restore")
+                            void command(pin, { status: "Draft" });
+                          else if (
+                            window.confirm(
+                              "Remove this unposted pin from the queue? It stays recoverable.",
+                            )
+                          )
+                            void command(pin, { status: "Skip" });
+                        }}
+                      />
                       {shown.length > visible && (
-                        <button onClick={() => setVisible((v) => v + 50)}>
+                        <button onClick={() => setVisible((v) => v + 24)}>
                           Show more pins
                         </button>
                       )}

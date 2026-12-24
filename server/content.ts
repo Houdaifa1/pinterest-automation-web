@@ -48,6 +48,7 @@ interface Batch {
   prompt: string;
   total: number;
   copies: number;
+  copied_at: number | null;
   created_at: number;
   capability_hash: string | null;
   capability_expires: number | null;
@@ -126,6 +127,7 @@ function publicBatch(b: Batch) {
     prompt: b.prompt,
     total: b.total,
     copies: b.copies,
+    copiedAt: b.copied_at || null,
     createdAt: b.created_at,
     referenceCount: JSON.parse(b.reference_ids).length,
     references: JSON.parse(b.reference_ids).map((id: string) => ({
@@ -481,10 +483,29 @@ content.get("/:id/batches", async (c) => {
   )
     .bind(c.get("user").id, a.id)
     .all<Batch>();
+  // How many pins of each request are in the Sheet, from the last time it was read.
+  const made = new Map<string, { made: number; posted: number }>();
+  for (const s of (
+    await c.env.DB.prepare(
+      "SELECT data FROM queue_snapshots WHERE automation_id=?",
+    )
+      .bind(a.id)
+      .all<{ data: string }>()
+  ).results)
+    for (const pin of JSON.parse(s.data).pins || []) {
+      if (!pin.batch || pin.status === "Skip") continue;
+      const n = made.get(pin.batch) || { made: 0, posted: 0 };
+      n.made++;
+      if (pin.status === "Done") n.posted++;
+      made.set(pin.batch, n);
+    }
   return c.json({
     batches: rows.results.map((b) => ({
       ...publicBatch(b),
       prompt: undefined,
+      made: 0,
+      posted: 0,
+      ...made.get(b.id),
     })),
   });
 });
@@ -501,13 +522,14 @@ content.get("/:id/batches/:batchId", async (c) => {
   });
 });
 content.post("/:id/batches/:batchId/copy", async (c) => {
-  const a = await owned(c);
+  const a = await owned(c),
+    copiedAt = now();
   await c.env.DB.prepare(
     "UPDATE batches SET copies=copies+1,copied_at=? WHERE id=? AND user_id=? AND automation_id=?",
   )
-    .bind(now(), c.req.param("batchId"), c.get("user").id, a.id)
+    .bind(copiedAt, c.req.param("batchId"), c.get("user").id, a.id)
     .run();
-  return c.json({ ok: true });
+  return c.json({ ok: true, copiedAt });
 });
 content.post("/:id/batches/:batchId/sent", async (c) => {
   const a = await owned(c);

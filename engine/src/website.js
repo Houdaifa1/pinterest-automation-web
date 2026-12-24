@@ -35,6 +35,33 @@ async function applyWebsiteCommands(gTok, sheetId, config, commands) {
   }
   return results;
 }
+// Small previews for the website's queue. A problem here is never a posting problem.
+async function sendPictures(gTok, base, missing) {
+  const until = Date.now() + 25000;
+  let sent = 0;
+  for (const {account,folder,pins} of missing) {
+    try {
+      if (!folder || Date.now() > until) continue;
+      const files = new Map((await drive.listFolder(gTok, folder)).map(f=>[f.name.trim().toLowerCase(),f]));
+      const send = async (pin) => {
+        try {
+          const ref = splitList(pin.media, /[,\n]+/)[0] || '';
+          const file = files.get(ref.toLowerCase()) || [...files.values()].find(f=>f.id===driveIdFromText(ref));
+          // The Google login only ever goes to Google.
+          if (!/^https:\/\/[\w.-]+\.google(usercontent)?\.com\//.test(file?.thumbnailLink || '') || Date.now() > until) return;
+          const image = await fetch(file.thumbnailLink.replace(/=s\d+$/, '=s480'), {headers:{Authorization:`Bearer ${gTok}`},signal:AbortSignal.timeout(8000)});
+          if (!image.ok) return;
+          const bytes = Buffer.from(await image.arrayBuffer());
+          if (!bytes.length || bytes.length > 120000) return;
+          const answer = await websiteRequest(base,'/picture',{account,pinId:pin.id,media:pin.media,data:bytes.toString('base64')});
+          if (answer.saved) sent++;
+        } catch { /* The next run tries this one again. */ }
+      };
+      for (let i=0; i<pins.length; i+=6) await Promise.all(pins.slice(i,i+6).map(send));
+    } catch { /* The queue still shows titles and times. */ }
+  }
+  return sent;
+}
 async function websiteSnapshot(inputs) {
   const config = typeof inputs.config === 'string' ? JSON.parse(inputs.config) : inputs.config;
   const base = config.settings?.website;
@@ -43,7 +70,7 @@ async function websiteSnapshot(inputs) {
   if (!gTok || !match) throw new Error('Queue sync needs the confirmed Google Sheet.');
   const sheetId = match[1];
   const [accounts] = await sheets.batchGet(gTok,sheetId,[`${quoteTab(TABS.accounts)}!A1:Z200`]);
-  const ah = headerMap(accounts[0],ACCOUNT_COLUMNS), snapshots = [];
+  const ah = headerMap(accounts[0],ACCOUNT_COLUMNS), snapshots = [], missing = [];
   const [products] = await sheets.batchGet(gTok,sheetId,[`${quoteTab(TABS.products)}!A1:H5000`]);
   const ph = headerMap(products[0],PRODUCT_COLUMNS), productStates=new Map();
   for(const p of products.slice(1)) productStates.set(`${normalizeName(cellText(p[ph.idx('Account')]))}|${normalizeName(cellText(p[ph.idx('Product')]))}`,normalizeName(cellText(p[ph.idx('Status')])));
@@ -63,18 +90,22 @@ async function websiteSnapshot(inputs) {
       const pinId=get('Pin ID');if(!pinId){complete=false;continue;}
       const productState=get('Product')?productStates.get(`${normalizeName(a.name)}|${normalizeName(get('Product'))}`):'';
       if(index<5000 && status==='Ready' && productState!=='paused') {const batch=get('Batch').slice(0,100);batchReady[batch]=(batchReady[batch]||0)+1;}
-      pins.push({rowNumber:index+1,publishAfter:cellToLocalStamp(r[h.idx('Publish after')]),productPaused:productState==='paused' ,id:pinId.slice(0,100),status,title:get('Title').slice(0,500),description:get('Description').slice(0,3000),link:get('Link').slice(0,2048),media:get('Media').slice(0,2000),board:get('Board').slice(0,300),batch:get('Batch').slice(0,100),pinUrl:get('Pin URL').slice(0,300),postedAt:get('Posted at').slice(0,100),error:get('Error').slice(0,1000)});
+      pins.push({rowNumber:index+1,publishAfter:cellToLocalStamp(r[h.idx('Publish after')]),productPaused:productState==='paused' ,id:pinId.slice(0,100),status,title:get('Title').slice(0,500),description:get('Description').slice(0,3000),link:get('Link').slice(0,2048),media:get('Media').slice(0,2000),board:get('Board').slice(0,300),batch:get('Batch').slice(0,100),pinUrl:get('Pin URL').slice(0,300),keywords:formatKeywords(get('Keywords')).slice(0,800),postedAt:get('Posted at').slice(0,100),error:get('Error').slice(0,1000)});
     }
     // Read all counted rows; only the first 500 are sent as previews. Counts carry completeness separately.
     const priority=p=>p.status==='Ready'?0:['Error','Needs review','Draft','Posting'].includes(p.status)?1:2;
     pins.sort((a,b)=>priority(a)-priority(b)||a.rowNumber-b.rowNumber);
     const data={name:a.name,counts,batchReady,complete,health:cellText(row[ah.idx('Health')]).slice(0,300),lastRun:cellText(row[ah.idx('Last run')]).slice(0,100),lastPost:cellText(row[ah.idx('Last post')]).slice(0,100),pins:pins.slice(0,500)};
-    await websiteRequest(base,'/snapshot',{accounts:[data],commands:snapshots.length?[]:(inputs.commands||[])});
+    const answer = await websiteRequest(base,'/snapshot',{accounts:[data],commands:snapshots.length?[]:(inputs.commands||[])});
+    const wanted = new Set(answer?.pictures?.[a.name] || []);
+    if (wanted.size) missing.push({account:a.name,folder:folderIdFromLink(cellText(row[ah.idx('Media folder')])),pins:data.pins.filter(p=>wanted.has(p.id))});
     snapshots.push(data);
   }
   if(!snapshots.length) await websiteRequest(base,'/snapshot',{accounts:[],commands:inputs.commands||[]});
   for(const job of inputs.jobs||[]){
     await websiteRequest(base,'/finish',{id:job.id,token:job.token,outcome:job.name==='_sync'?'queue synced':'run finished without publication'});
   }
-  return {synced:true,accounts:snapshots.length};
+  // Last of all, after every post is confirmed.
+  const pictures = await sendPictures(gTok, base, missing);
+  return {synced:true,accounts:snapshots.length,pictures};
 }

@@ -14,6 +14,7 @@ import { callbacks, deployment } from "./deployment";
 import { bodyLimit } from "hono/body-limit";
 import { queue, scheduleCallbacks, dispatcher } from "./scheduler";
 import { catalog } from "./catalog";
+import { pictures } from "./pictures";
 import { batchReady, content, referenceAccess } from "./content";
 import { id, isLocal, now, PublicError, cookieName } from "./security";
 import type { AppEnv, Automation } from "./types";
@@ -40,7 +41,14 @@ app.use("*", async (c, next) => {
   c.header("X-Content-Type-Options", "nosniff");
   c.header("Referrer-Policy", "same-origin");
   c.header("X-Frame-Options", "DENY");
-  c.header("Cache-Control", "no-store");
+  // Small pin pictures may stay in this browser for a day. Everything else is never kept.
+  c.header(
+    "Cache-Control",
+    /^\/api\/automations\/[^/]+\/(pictures|posted)\//.test(c.req.path) &&
+      c.res.ok
+      ? "private, max-age=86400"
+      : "no-store",
+  );
   c.header("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
 });
 app.onError((error, c) => {
@@ -430,6 +438,7 @@ app.delete("/api/me", async (c) => {
   deleteCookie(c, cookieName(c, "session"), { path: "/", secure: !isLocal(c) });
   return c.json({ ok: confirm });
 });
+app.route("/api/automations", pictures);
 app.route("/api/automations", integrations);
 app.route("/api/automations", discovery);
 app.route("/api/existing-automations", existingSetups);

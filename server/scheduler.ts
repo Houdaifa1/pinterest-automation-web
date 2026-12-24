@@ -1,3 +1,4 @@
+import { pictureSchema, savePicture, wantedPictures } from "./pictures";
 import { Hono } from "hono";
 import { z } from "zod";
 import { owned } from "./access";
@@ -763,6 +764,7 @@ const pinSchema = z.object({
   board: z.string().max(300),
   batch: z.string().max(100),
   pinUrl: z.string().max(300),
+  keywords: z.string().max(800).optional(),
   postedAt: z.string().max(100),
   rowNumber: z.number().int().min(2).max(10001).optional(),
   publishAfter: z.string().max(100).nullable().optional(),
@@ -827,7 +829,28 @@ scheduleCallbacks.post("/:id/:token/snapshot", async (c) => {
   if (writes.length) await c.env.DB.batch(writes);
   if (a.scheduler_enabled && ["running", "paused"].includes(a.status))
     await ensurePlan(c.env, a);
-  return c.json({ ok: true });
+  // Tell the flow which small pictures are missing. It sends them when it is done.
+  const pictures: Record<string, string[]> = {};
+  for (const data of body.accounts) {
+    const account = config.accounts.find((x: any) => x.name === data.name);
+    if (account)
+      pictures[data.name] = await wantedPictures(
+        c.env,
+        a.id,
+        account.id,
+        data.pins,
+      ).catch(() => []);
+  }
+  return c.json({ ok: true, pictures });
+});
+scheduleCallbacks.post("/:id/:token/picture", async (c) => {
+  const a = current(c),
+    body = pictureSchema.parse(await c.req.json());
+  const account = JSON.parse(a.applied_config || a.config).accounts.find(
+    (x: any) => x.name === body.account,
+  );
+  if (!account) return c.notFound();
+  return c.json({ saved: await savePicture(c.env, a.id, account.id, body) });
 });
 export const queue = new Hono<AppEnv>();
 queue.get("/:id/queue", async (c) => {
