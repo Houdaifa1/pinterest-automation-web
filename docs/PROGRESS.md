@@ -560,3 +560,11 @@ The live owner queue is reconnected on its original flow and Sheet. The owner's 
 - Such a failure is now tried again, up to 3 starts within 3 hours, but only while permission to post was never given. Released 9d2734f through GitHub run 51642501833. No real post has needed it yet.
 - Recovery confirmed on real accounts, 24 December (UTC): 18:11, 18:12 and 18:25 finished as "queue empty"; 18:40 published; 18:43 published for a member whose starts had failed since the 30 day limit, 72 seconds after the planned time, with the pin link saved in the queue.
 - Not done yet: a real new member going through setup with real Activepieces logins.
+
+## 24 December 2026: equal guides for every category
+
+- Owner goal: any account should have the best chance to grow, not only crochet and recipes.
+- Home, printables, DIY and other topics now have a guide as complete as crochet and food: what to read first, what must stay the same, photo look, 10 formats, headlines, description facts, boards, and rules for pins without a link. Other topics add short rules for fashion, travel, garden, pets, parenting, money, health and quotes.
+- Before and after pins need the page's real photos. Prompt revision 2026-12-24.2, so saved requests get the new text when opened.
+- A test keeps all six guides equally complete. Every category stays under 17000 characters.
+- Not done yet: release, and pictures made from any of these prompts.

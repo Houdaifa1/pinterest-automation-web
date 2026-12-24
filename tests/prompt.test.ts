@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { planSources, researchPrompt } from "../server/batch-plan";
-import { chooseGuides } from "../server/pin-creative-direction";
+import { chooseGuides, guides } from "../server/pin-creative-direction";
 // The engine's own limits and column names, so the prompt cannot drift from them.
 import engine from "../engine/src/lib.js?raw";
 
@@ -88,8 +88,32 @@ it("picks the right guide for every kind of member", () => {
   // An unknown saved category must not break the request.
   expect(pick("", "something new")).toEqual(["other"]);
 });
+it("gives every kind of account an equally complete guide", () => {
+  for (const [name, text] of Object.entries(guides)) {
+    const formats = text.match(/^[A-Z]\d+ /gm) || [];
+    expect([name, new Set(formats).size]).toEqual([name, 10]);
+    expect(text.length).toBeGreaterThan(1900);
+    expect(text).toMatch(/Keep the (same|exact)/);
+    for (const part of [
+      "Read first:",
+      "Reject",
+      "Headlines that work:",
+      "Description facts:",
+      "Boards:",
+      "30 to 60 days ahead",
+    ])
+      expect([name, part, text.includes(part)]).toEqual([name, part, true]);
+  }
+});
 it("stays short enough to follow, for every kind of request", () => {
-  for (const account of [crochet, food, { niche: "", category: "other" }])
+  for (const account of [
+    crochet,
+    food,
+    { niche: "", category: "home" },
+    { niche: "", category: "printables" },
+    { niche: "", category: "diy" },
+    { niche: "", category: "other" },
+  ])
     for (const sources of [
       [{ kind: "free", count: 40 }],
       [{ kind: "catalog", url: "https://shop.example.com/", count: 40 }],

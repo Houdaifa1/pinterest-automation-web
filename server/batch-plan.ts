@@ -134,7 +134,7 @@ export function planSources(raw: unknown) {
     );
   return { version: 2, sources, destinations, total };
 }
-export const researchPromptRevision = "2026-12-24.1";
+export const researchPromptRevision = "2026-12-24.2";
 
 // Requests saved before the mixed builder used "lines". They get the same prompt.
 export function destinationsOf(snapshot: any): Destination[] {
