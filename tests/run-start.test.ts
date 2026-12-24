@@ -110,7 +110,7 @@ async function setup() {
       },
       env,
     );
-  return { id: automation.id, request, fresh, job, read, callback };
+  return { id: automation.id, cookie, request, fresh, job, read, callback };
 }
 // A stand-in for Activepieces that forgets runs after 30 days, like the real one.
 function provider(options: {
@@ -577,4 +577,94 @@ it("posts at the next minute once a failure is over", async () => {
     detail: null,
   });
   expect(calls.filter((c) => c.endsWith("/retry"))).toHaveLength(1);
+});
+
+// Counts what the database reads, the same number Cloudflare bills and limits.
+function watched() {
+  let read = 0;
+  const raw = Symbol("raw");
+  const count = (r: any) => {
+    read += r.meta.rows_read;
+    return r;
+  };
+  const watch = (statement: any): any => ({
+    [raw]: statement,
+    bind: (...v: any[]) => watch(statement.bind(...v)),
+    all: async () => count(await statement.all()),
+    run: async () => count(await statement.run()),
+    first: async () => count(await statement.all()).results[0] ?? null,
+  });
+  const DB = {
+    prepare: (sql: string) => watch(env.DB.prepare(sql)),
+    batch: async (list: any[]) =>
+      (await env.DB.batch(list.map((x) => x[raw]))).map(count),
+  };
+  return {
+    env: { ...env, DB } as any,
+    rows: async (work: () => Promise<unknown>) => {
+      read = 0;
+      await work();
+      return read;
+    },
+  };
+}
+it("reads only a few rows for each minute and page, however many posts came before", async () => {
+  const s = await setup();
+  const old = now() - 40 * 86400;
+  for (let part = 0; part < 20; part++)
+    await env.DB.batch(
+      Array.from({ length: 100 }, (_, i) =>
+        env.DB.prepare(
+          "INSERT INTO schedule_jobs(id,automation_id,account_id,account_name,schedule_revision,planned_at,local_day,status) VALUES(?,?,'profile','profile',2,?,'2026-01-01',?)",
+        ).bind(
+          crypto.randomUUID(),
+          s.id,
+          old + part * 100 + i,
+          ["completed", "finished", "review", "missed"][i % 4],
+        ),
+      ),
+    );
+  provider({ runs: [{ id: "last-night" }] });
+  const w = watched();
+  const get = (path: string) => async () => {
+    const r = await app.request(
+      origin + path,
+      { headers: { Cookie: s.cookie } },
+      w.env,
+    );
+    expect(r.status).toBe(200);
+  };
+  await tick(w.env); // saves the plan once
+  const minute = await w.rows(() => tick(w.env));
+  expect(minute).toBeGreaterThan(0);
+  // 20 automations at this price use about a quarter of the 5 million a day.
+  expect(minute).toBeLessThan(45);
+  await get(`/api/automations/${s.id}/queue`)();
+  expect(await w.rows(get("/api/automations"))).toBeLessThan(100);
+  expect(await w.rows(get(`/api/automations/${s.id}/queue`))).toBeLessThan(150);
+  // A day further ahead is planned when it is opened, and stays cheap too.
+  const later = new Date(Date.now() + 9 * 86400000).toISOString().slice(0, 10);
+  expect(
+    await w.rows(get(`/api/automations/${s.id}/queue?day=${later}`)),
+  ).toBeLessThan(250);
+});
+it("says in plain words when the database reached its daily limit", async () => {
+  const response = await app.request(
+    origin + "/api/me",
+    { headers: { Cookie: "session=x; __Host-session=x" } },
+    {
+      ...env,
+      DB: {
+        prepare() {
+          throw new Error(
+            "D1_ERROR: Your account has exceeded D1's free tier daily row read limit.",
+          );
+        },
+      },
+    } as any,
+  );
+  expect(response.status).toBe(503);
+  const body = (await response.json()) as any;
+  expect(body.error).toBe("daily_limit");
+  expect(body.message).toMatch(/works again in about \d+ (minutes?|hours)/);
 });

@@ -49,8 +49,8 @@ export async function ensurePlan(
     })),
   );
   const scope = JSON.stringify(keys.map((p) => [p.accountId, p.key]));
+  // Already planned, also when the queue page asks for a day inside this range.
   if (
-    !requestedDay &&
     (a as any).plan_scope === scope &&
     a.planned_through &&
     a.planned_through >= through
@@ -67,8 +67,14 @@ export async function ensurePlan(
     if (!policy.batchId)
       mutations.push(
         env.DB.prepare(
-          "UPDATE schedule_jobs SET plan_key=? WHERE automation_id=? AND account_id=? AND plan_key='' AND batch_id='' AND schedule_revision=?",
-        ).bind(policy.key, a.id, account.id, a.applied_revision),
+          "UPDATE schedule_jobs SET plan_key=? WHERE automation_id=? AND account_id=? AND plan_key='' AND batch_id='' AND schedule_revision=? AND planned_at>=?",
+        ).bind(
+          policy.key,
+          a.id,
+          account.id,
+          a.applied_revision,
+          at - 2 * 86400,
+        ),
       );
     mutations.push(
       env.DB.prepare(
@@ -113,7 +119,8 @@ export async function ensurePlan(
       }
       const existing = (
         await env.DB.prepare(
-          "SELECT id,planned_at,status,detail FROM schedule_jobs WHERE automation_id=? AND account_id=? AND local_day=? AND origin='scheduled' AND schedule_revision=? AND (plan_key=? OR (plan_key='' AND batch_id='' AND ?='')) ORDER BY planned_at",
+          // The "+" keeps the database on the index by day instead of the whole account.
+          "SELECT id,planned_at,status,detail FROM schedule_jobs WHERE automation_id=? AND +account_id=? AND local_day=? AND origin='scheduled' AND schedule_revision=? AND (plan_key=? OR (plan_key='' AND batch_id='' AND ?='')) ORDER BY planned_at",
         )
           .bind(
             a.id,
@@ -295,7 +302,7 @@ async function dueJobs(env: Env, a: ScheduledAutomation, at: number) {
 }
 async function settleLostStarts(env: Env, automationId: string, at: number) {
   const lost =
-    "automation_id=? AND ((status='dispatched' AND started_at<?) OR (status='claimed' AND started_at<?))";
+    "automation_id=? AND status IN('dispatched','claimed') AND started_at<CASE status WHEN 'dispatched' THEN ? ELSE ? END";
   const times = [automationId, at - UNCLAIMED_AFTER, at - CLAIMED_AFTER];
   await env.DB.batch([
     // Starting costs a run credit, so stop when the flow itself keeps failing.
@@ -443,8 +450,8 @@ const reasonOf = (e: unknown) =>
 export async function tick(env: Env, at = now()) {
   await env.DB.batch([
     env.DB.prepare(
-      "UPDATE schedule_jobs SET status='missed',detail=COALESCE(NULLIF(detail,''),'Posting was not possible at this time.') WHERE status='pending' AND planned_at<CASE WHEN origin='scheduled' THEN ? ELSE ? END",
-    ).bind(at - LATE_WINDOW, at - PRESS_WINDOW),
+      "UPDATE schedule_jobs SET status='missed',detail=COALESCE(NULLIF(detail,''),'Posting was not possible at this time.') WHERE status='pending' AND planned_at<? AND planned_at<CASE WHEN origin='scheduled' THEN ? ELSE ? END",
+    ).bind(at - PRESS_WINDOW, at - LATE_WINDOW, at - PRESS_WINDOW),
     env.DB.prepare(
       "UPDATE schedule_jobs SET status='review',detail='The run stopped before it finished. This pin will not be posted twice.' WHERE status='started' AND started_at<?",
     ).bind(at - RUN_LIMIT),
@@ -671,7 +678,7 @@ scheduleCallbacks.post("/:id/:token/authorize", async (c) => {
       account = config.accounts.find((p: any) => p.id === job.account_id);
     if (account) {
       const count = await c.env.DB.prepare(
-        "SELECT COUNT(*) AS n FROM schedule_jobs WHERE automation_id=? AND account_id=? AND local_day=? AND status NOT IN('cancelled','missed','skipped') AND origin='scheduled'",
+        "SELECT COUNT(*) AS n FROM schedule_jobs WHERE automation_id=? AND +account_id=? AND local_day=? AND status NOT IN('cancelled','missed','skipped') AND origin='scheduled'",
       )
         .bind(a.id, job.account_id, job.local_day)
         .first<any>();
@@ -715,14 +722,7 @@ scheduleCallbacks.post("/:id/:token/finish", async (c) => {
     const again = await c.env.DB.prepare(
       `UPDATE schedule_jobs SET status='pending',lease_token=NULL,remote_run_id=NULL,started_at=?,detail=? WHERE id=? AND automation_id=? AND lease_token=? AND status IN(${retry.from}) AND attempts<${MAX_STARTS} AND planned_at>=?`,
     )
-      .bind(
-        now(),
-        retry.detail,
-        body.id,
-        a.id,
-        body.token,
-        now() - LATE_WINDOW,
-      )
+      .bind(now(), retry.detail, body.id, a.id, body.token, now() - LATE_WINDOW)
       .run();
     if (again.meta.changes) return c.json({ ok: true });
   }
@@ -867,9 +867,9 @@ queue.get("/:id/queue", async (c) => {
   ).results;
   const schedule = (
     await c.env.DB.prepare(
-      "SELECT id,account_id,planned_at,status,detail,batch_id FROM schedule_jobs WHERE automation_id=? AND ((planned_at>=? AND status='pending') OR (status='review' AND planned_at>=?)) ORDER BY planned_at LIMIT 300",
+      "SELECT id,account_id,planned_at,status,detail,batch_id FROM schedule_jobs WHERE automation_id=? AND planned_at>=? AND ((planned_at>=? AND status='pending') OR status='review') ORDER BY planned_at LIMIT 300",
     )
-      .bind(a.id, now(), now() - 3 * 86400)
+      .bind(a.id, now() - 3 * 86400, now())
       .all()
   ).results;
   const commands = (

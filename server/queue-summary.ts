@@ -9,8 +9,8 @@ export async function memberQueueSummaries(env: Env, userId: string) {
       "SELECT q.*,a.status,a.error_code,COALESCE(a.applied_config,a.config) AS settings FROM queue_snapshots q JOIN automations a ON a.id=q.automation_id WHERE a.user_id=? AND a.archived_at IS NULL",
     ).bind(userId),
     env.DB.prepare(
-      "SELECT j.automation_id,j.account_id,MIN(CASE WHEN j.status='pending' AND j.planned_at>=? THEN j.planned_at END) AS next_at,SUM(CASE WHEN j.status IN('review','missed') AND j.planned_at>=? THEN 1 ELSE 0 END) AS attention FROM schedule_jobs j JOIN automations a ON a.id=j.automation_id WHERE a.user_id=? AND a.archived_at IS NULL GROUP BY j.automation_id,j.account_id",
-    ).bind(now(), now() - 86400, userId),
+      "SELECT j.automation_id,j.account_id,MIN(CASE WHEN j.status='pending' AND j.planned_at>=? THEN j.planned_at END) AS next_at,SUM(CASE WHEN j.status IN('review','missed') AND j.planned_at>=? THEN 1 ELSE 0 END) AS attention FROM schedule_jobs j JOIN automations a ON a.id=j.automation_id WHERE a.user_id=? AND a.archived_at IS NULL AND j.planned_at>=? GROUP BY j.automation_id,j.account_id",
+    ).bind(now(), now() - 86400, userId, now() - 86400),
   ]);
   const last = await lastSlots(env, [
     ...new Set((snapshots.results as any[]).map((s) => s.automation_id)),

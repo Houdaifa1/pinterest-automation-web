@@ -64,6 +64,21 @@ app.onError((error, c) => {
       { error: error.code, message: error.message },
       error.status as 400,
     );
+  // The database has a daily limit that starts again at midnight UTC.
+  if (/daily row (read|write)|free tier daily/i.test(String(error))) {
+    const minutes = Math.ceil((86400 - (now() % 86400)) / 60),
+      wait =
+        minutes < 90
+          ? `${minutes} minute${minutes === 1 ? "" : "s"}`
+          : `${Math.round(minutes / 60)} hours`;
+    return c.json(
+      {
+        error: "daily_limit",
+        message: `The website reached its limit for today. It works again in about ${wait}, and posting continues by itself. Your accounts and pins are safe.`,
+      },
+      503,
+    );
+  }
   return c.json(
     {
       error: "unavailable",
