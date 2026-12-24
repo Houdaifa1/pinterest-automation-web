@@ -1620,3 +1620,14 @@ footer {
 .queue-stats .stat-posted strong, .home-queue-summary strong.stat-posted { color:#4ade80; }
 .queue-stats .stat-attention strong { color:#fbbf24; }
 @media(max-width:480px) { .pin-progress { gap:18px; flex-wrap:wrap; } .pin-ring { width:108px; height:108px; padding:8px; } .pin-progress-details { flex-basis:120px; } .pin-legend { gap:10px; } }
+
+.queue-refresh {display:flex;align-items:center;gap:12px;}
+.queue-refresh small {color:var(--muted);}
+.health {display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;padding:18px 20px;margin-bottom:16px;border:1px solid var(--line);border-radius:10px;}
+.health p {margin:4px 0 0;}
+.health small {color:var(--muted);}
+.health.stop {border-color:var(--red);}
+.health.stop strong {color:var(--red);}
+.health.wait {border-color:#fbbf24;}
+@media(max-width:480px) {.queue-refresh{justify-content:space-between;width:100%;}.health > button,.health > a{width:100%;justify-content:center;}}
+.copy-prompt { margin-top: 16px; }

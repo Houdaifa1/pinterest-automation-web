@@ -1,0 +1,2 @@
+ALTER TABLE automations ADD COLUMN seed_at INTEGER;
+ALTER TABLE schedule_jobs ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;

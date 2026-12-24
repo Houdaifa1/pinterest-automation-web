@@ -7,9 +7,13 @@ import {
   saveBatchSchedule,
 } from "./batch-schedule";
 import { ap, getIntegration } from "./activepieces";
+import { plainReason, postingHealth } from "../shared/posting-health";
+import { reconcile } from "./deployment";
+import { startRun } from "./run-start";
 import {
   dailyMinutes,
   localDay,
+  minutes as clock,
   nextDay,
   scheduleSchema,
   utcFor,
@@ -93,6 +97,20 @@ export async function ensurePlan(
             at: planned,
             status: planned < at ? "skipped" : "pending",
           }));
+      // A batch that arrives late in the day still gets a time today, if the window is open.
+      if (
+        policy.batchId &&
+        d === localDay(at, config.timeZone) &&
+        policy.schedule.mode === "varied" &&
+        rows.length &&
+        rows.every((r) => r.at < at)
+      ) {
+        const close = utcFor(d, clock(policy.schedule.end), config.timeZone),
+          open = at + 300;
+        if (close && close > open)
+          rows[rows.length - 1].at =
+            open + Math.floor((Math.random() * (close - open)) / 60) * 60;
+      }
       const existing = (
         await env.DB.prepare(
           "SELECT id,planned_at,status,detail FROM schedule_jobs WHERE automation_id=? AND account_id=? AND local_day=? AND origin='scheduled' AND schedule_revision=? AND (plan_key=? OR (plan_key='' AND batch_id='' AND ?='')) ORDER BY planned_at",
@@ -211,7 +229,8 @@ export function pendingPlanChanges(
       "UPDATE schedule_jobs SET schedule_revision=? WHERE automation_id=? AND (status='pending' OR (status='cancelled' AND detail='Removed from this day')) AND planned_at>=? AND schedule_revision=? AND account_id IN(SELECT value FROM json_each(?))",
       revision,
       previous.id,
-      at,
+      // A post still waiting out a failure keeps its place too.
+      at - LATE_WINDOW,
       previous.applied_revision,
       JSON.stringify(keep),
     ),
@@ -226,84 +245,186 @@ export function pendingPlanChanges(
     ),
   ];
 }
+// A slot stays open this long, so a short outage costs minutes instead of a day.
+const LATE_WINDOW = 3 * 3600;
+const RETRY_AFTER = 300;
+// A run takes its jobs within seconds. After this it is safe to start another one:
+// a job can be claimed only once, so two runs can never publish the same slot.
+const UNCLAIMED_AFTER = 180;
+const CLAIMED_AFTER = 600;
+const RUN_LIMIT = 900;
+// A button press is about now, so it does not wait around like a slot does.
+const PRESS_WINDOW = 900;
+const MAX_STARTS = 3;
+
+export type DispatchResult = { started: boolean; reason?: string };
 export async function dispatchAutomation(env: Env, a: ScheduledAutomation) {
+  return (await dispatchDue(env, a)).started;
+}
+async function dueJobs(env: Env, a: ScheduledAutomation, at: number) {
+  const rows = (
+    await env.DB.prepare(
+      "SELECT * FROM schedule_jobs WHERE automation_id=? AND status='pending' AND planned_at<=? AND planned_at>=CASE WHEN origin='scheduled' THEN ? ELSE ? END AND schedule_revision=? ORDER BY planned_at,id LIMIT 100",
+    )
+      .bind(a.id, at, at - LATE_WINDOW, at - PRESS_WINDOW, a.applied_revision)
+      .all<any>()
+  ).results;
+  const eligible =
+    a.status === "paused" ? rows.filter((j) => j.account_id === "_sync") : rows;
+  // After an outage only the newest slot of an account runs. Never a burst.
+  const newest = new Map<string, string>();
+  for (const j of eligible)
+    if (j.origin === "scheduled") newest.set(j.account_id, j.id);
+  const replaced = eligible.filter(
+    (j) => j.origin === "scheduled" && newest.get(j.account_id) !== j.id,
+  );
+  if (replaced.length)
+    await env.DB.prepare(
+      "UPDATE schedule_jobs SET status='missed',detail=COALESCE(NULLIF(detail,''),'Posting was not possible at this time.')||' A later time replaced it.' WHERE id IN(SELECT value FROM json_each(?)) AND status='pending'",
+    )
+      .bind(JSON.stringify(replaced.map((j) => j.id)))
+      .run();
+  const gone = new Set(replaced.map((j) => j.id));
+  const open = eligible.filter(
+    (j) =>
+      !gone.has(j.id) && !(j.started_at && j.started_at > at - RETRY_AFTER),
+  );
+  return open.filter(
+    (j, i) => open.findIndex((x) => x.account_id === j.account_id) === i,
+  );
+}
+async function settleLostStarts(env: Env, automationId: string, at: number) {
+  const lost =
+    "automation_id=? AND ((status='dispatched' AND started_at<?) OR (status='claimed' AND started_at<?))";
+  const times = [automationId, at - UNCLAIMED_AFTER, at - CLAIMED_AFTER];
+  await env.DB.batch([
+    // Starting costs a run credit, so stop when the flow itself keeps failing.
+    env.DB.prepare(
+      `UPDATE schedule_jobs SET status='review',detail='Activepieces started ${MAX_STARTS} times but the run failed before posting. Check your Google and Pinterest logins in Activepieces.' WHERE ${lost} AND attempts>=${MAX_STARTS}`,
+    ).bind(...times),
+    env.DB.prepare(
+      `UPDATE schedule_jobs SET status='pending',lease_token=NULL,remote_run_id=NULL,started_at=NULL,detail='Activepieces did not pick this up. Starting again.' WHERE ${lost}`,
+    ).bind(...times),
+  ]);
+}
+// Posting works again: posts that were waiting out a failure go at the next minute.
+export function releaseWaiting(env: Env, automationId: string) {
+  return env.DB.prepare(
+    "UPDATE schedule_jobs SET started_at=NULL,detail=CASE WHEN origin='scheduled' THEN NULL ELSE origin END WHERE automation_id=? AND status='pending' AND started_at IS NOT NULL",
+  ).bind(automationId);
+}
+export async function dispatchDue(
+  env: Env,
+  input: ScheduledAutomation,
+): Promise<DispatchResult> {
+  let a = input;
   if (
     !["running", "paused"].includes(a.status) ||
     !a.scheduler_enabled ||
-    !a.seed_run_id ||
     !a.flow_id
   )
-    return false;
-  const operation = id(),
-    at = now();
+    return { started: false };
+  const at = now();
+  await settleLostStarts(env, a.id, at);
+  // Look in our own database first. Most minutes have nothing to do.
+  let selected = await dueJobs(env, a, at);
+  if (!selected.length) return { started: false };
+  const busy = await env.DB.prepare(
+    "SELECT id FROM schedule_jobs WHERE automation_id=? AND status IN('dispatched','claimed','started') LIMIT 1",
+  )
+    .bind(a.id)
+    .first();
+  if (busy)
+    return {
+      started: false,
+      reason: "Another run is finishing. Yours starts right after it.",
+    };
+  const hold = async (reason: string) => {
+    await env.DB.prepare(
+      "UPDATE schedule_jobs SET started_at=?,detail=? WHERE id IN(SELECT value FROM json_each(?)) AND status='pending'",
+    )
+      .bind(at, reason, JSON.stringify(selected.map((j) => j.id)))
+      .run();
+    return { started: false, reason };
+  };
+  try {
+    const { key } = await getIntegration(env, a.user_id, a);
+    const remote = await ap(key, `/flows/${encodeURIComponent(a.flow_id!)}`);
+    // An open draft is harmless: Activepieces only runs the published version.
+    if (
+      remote.status !== (a.status === "paused" ? "DISABLED" : "ENABLED") ||
+      remote.publishedVersionId !== a.flow_version_id
+    ) {
+      const result = await reconcile(env, a.user_id, a).catch(() => null);
+      if (result && "pending" in result && result.pending)
+        return { started: false, reason: UPDATING };
+      const fresh = await env.DB.prepare("SELECT * FROM automations WHERE id=?")
+        .bind(a.id)
+        .first<ScheduledAutomation>();
+      if (
+        !result ||
+        !fresh ||
+        fresh.status !== a.status ||
+        fresh.flow_version_id !== remote.publishedVersionId
+      ) {
+        if (fresh?.status === a.status)
+          await env.DB.prepare(
+            "UPDATE automations SET status='problem',error_code='external_change' WHERE id=? AND operation_id IS NULL",
+          )
+            .bind(a.id)
+            .run();
+        return hold(
+          fresh?.status === "paused"
+            ? "The flow is paused in Activepieces."
+            : "The flow was changed in Activepieces.",
+        );
+      }
+      a = fresh;
+      selected = await dueJobs(env, a, at);
+      if (!selected.length) return { started: false };
+    }
+  } catch (e) {
+    return hold(reasonOf(e));
+  }
+  const operation = id();
   const got = await env.DB.prepare(
     "UPDATE automations SET operation_id=?,operation_started_at=? WHERE id=? AND status=? AND (operation_id IS NULL OR operation_started_at<?) RETURNING id",
   )
     .bind(operation, at, a.id, a.status, at - 180)
     .first();
-  if (!got) return false;
+  if (!got) return { started: false, reason: UPDATING };
+  const ids = JSON.stringify(selected.map((j) => j.id));
   try {
-    const { integration, key } = await getIntegration(env, a.user_id, a);
-    const remote = await ap(key, `/flows/${encodeURIComponent(a.flow_id)}`);
-    if (
-      remote.status !== (a.status === "paused" ? "DISABLED" : "ENABLED") ||
-      remote.publishedVersionId !== a.flow_version_id ||
-      (remote.version?.id && remote.version.id !== a.flow_version_id)
-    ) {
-      await env.DB.prepare(
-        "UPDATE automations SET status='problem',error_code='external_change' WHERE id=?",
-      )
-        .bind(a.id)
-        .run();
-      return false;
-    }
-    const inflight = await env.DB.prepare(
-      "SELECT id FROM schedule_jobs WHERE automation_id=? AND status IN('dispatched','claimed','started') LIMIT 1",
+    const taken = await env.DB.prepare(
+      "UPDATE schedule_jobs SET status='dispatched',started_at=?,attempts=attempts+1 WHERE id IN(SELECT value FROM json_each(?)) AND status='pending' AND NOT EXISTS(SELECT 1 FROM schedule_jobs other WHERE other.automation_id=? AND other.status IN('dispatched','claimed','started'))",
     )
-      .bind(a.id)
-      .first();
-    if (inflight) return false;
-    const due = (
-      await env.DB.prepare(
-        "SELECT * FROM schedule_jobs WHERE automation_id=? AND status='pending' AND planned_at<=? AND planned_at>=? AND schedule_revision=? ORDER BY planned_at,id LIMIT 100",
-      )
-        .bind(a.id, at, at - 300, a.applied_revision)
-        .all<any>()
-    ).results;
-    const eligible =
-      a.status === "paused" ? due.filter((j) => j.account_id === "_sync") : due;
-    const selected = eligible.filter(
-      (j, i) => eligible.findIndex((x) => x.account_id === j.account_id) === i,
-    );
-    if (!selected.length) return false;
-    const ids = JSON.stringify(selected.map((j) => j.id));
-    await env.DB.prepare(
-      "UPDATE schedule_jobs SET status='dispatched',started_at=? WHERE id IN(SELECT value FROM json_each(?)) AND status='pending'",
-    )
-      .bind(at, ids)
+      .bind(at, ids, a.id)
       .run();
+    if (!taken.meta.changes) return { started: false };
     try {
-      const run = await ap(
-        key,
-        `/flow-runs/${encodeURIComponent(a.seed_run_id)}/retry`,
-        "POST",
-        { projectId: integration.project_id, strategy: "ON_LATEST_VERSION" },
-      );
-      if (!run?.id) throw Error("run_unconfirmed");
+      const { integration, key } = await getIntegration(env, a.user_id, a);
+      const run = await startRun(env, a, key, integration.project_id);
       await env.DB.prepare(
-        "UPDATE schedule_jobs SET remote_run_id=? WHERE id IN(SELECT value FROM json_each(?))",
+        "UPDATE schedule_jobs SET remote_run_id=?,detail=CASE WHEN origin='scheduled' THEN NULL ELSE detail END WHERE id IN(SELECT value FROM json_each(?))",
       )
-        .bind(run.id, ids)
+        .bind(run, ids)
         .run();
-      return true;
-    } catch {
-      // A lost provider response can still have started execution. Hold; never dispatch it twice.
+      await releaseWaiting(env, a.id).run();
+      return { started: true };
+    } catch (e) {
+      const reason = reasonOf(e);
+      // No clear answer: the run may have started, so wait before trying again.
+      const unclear =
+        !(e instanceof PublicError) ||
+        ["service_unavailable", "service_error", "service_response"].includes(
+          e.code,
+        );
       await env.DB.prepare(
-        "UPDATE schedule_jobs SET status='review',detail='Execution could not be confirmed. Check Activity before creating another attempt.' WHERE id IN(SELECT value FROM json_each(?)) AND status IN('dispatched','claimed')",
+        "UPDATE schedule_jobs SET status=CASE WHEN ?1 THEN status ELSE 'pending' END,attempts=attempts-CASE WHEN ?1 THEN 0 ELSE 1 END,detail=?2 WHERE id IN(SELECT value FROM json_each(?3)) AND status='dispatched'",
       )
-        .bind(ids)
+        .bind(unclear ? 1 : 0, reason, ids)
         .run();
-      return false;
+      return { started: false, reason };
     }
   } finally {
     await env.DB.prepare(
@@ -313,36 +434,140 @@ export async function dispatchAutomation(env: Env, a: ScheduledAutomation) {
       .run();
   }
 }
-export async function tick(env: Env) {
-  const at = now();
+const UPDATING =
+  "Your settings are being updated. Posting continues right after.";
+const reasonOf = (e: unknown) =>
+  e instanceof PublicError
+    ? e.message
+    : "Activepieces could not be reached. Trying again.";
+export async function tick(env: Env, at = now()) {
   await env.DB.batch([
     env.DB.prepare(
-      "UPDATE schedule_jobs SET status='missed',detail='Missed slot; no catch-up burst' WHERE status='pending' AND planned_at<?",
-    ).bind(at - 300),
+      "UPDATE schedule_jobs SET status='missed',detail=COALESCE(NULLIF(detail,''),'Posting was not possible at this time.') WHERE status='pending' AND planned_at<CASE WHEN origin='scheduled' THEN ? ELSE ? END",
+    ).bind(at - LATE_WINDOW, at - PRESS_WINDOW),
     env.DB.prepare(
-      "UPDATE schedule_jobs SET status='review',detail='Execution did not finish; reconcile Pinterest before retrying' WHERE status IN('dispatched','claimed','started') AND started_at<?",
-    ).bind(at - 900),
+      "UPDATE schedule_jobs SET status='review',detail='The run stopped before it finished. This pin will not be posted twice.' WHERE status='started' AND started_at<?",
+    ).bind(at - RUN_LIMIT),
+    env.DB.prepare(
+      "UPDATE schedule_jobs SET status='missed',detail=COALESCE(NULLIF(detail,''),'Activepieces did not start in time.') WHERE status IN('dispatched','claimed') AND planned_at<? AND started_at<?",
+    ).bind(at - LATE_WINDOW, at - CLAIMED_AFTER),
+    env.DB.prepare(
+      "UPDATE queue_commands SET status='conflict',detail='Sync was interrupted. Check the Sheet and refresh before making another change.' WHERE status='processing' AND started_at<?",
+    ).bind(at - RUN_LIMIT),
   ]);
-  await env.DB.prepare(
-    "UPDATE queue_commands SET status='conflict',detail='Sync was interrupted. Check the Sheet and refresh before making another change.' WHERE status='processing' AND started_at<?",
-  )
-    .bind(at - 900)
-    .run();
   const automations = (
     await env.DB.prepare(
-      "SELECT * FROM automations WHERE scheduler_enabled=1 AND status='running' AND archived_at IS NULL AND user_id IN(SELECT id FROM users WHERE status='active') LIMIT 500",
+      "SELECT * FROM automations WHERE scheduler_enabled=1 AND (status='running' OR (status='problem' AND error_code='external_change' AND bootstrap=0 AND revision=applied_revision)) AND archived_at IS NULL AND user_id IN(SELECT id FROM users WHERE status='active') LIMIT 500",
     ).all<ScheduledAutomation>()
   ).results;
   let dispatched = 0;
-  for (const a of automations) {
+  const work = async (a: ScheduledAutomation) => {
     try {
+      if (a.status === "problem") {
+        // Check again every ten minutes, so a false alarm clears without a visit.
+        if (Math.floor(at / 60) % 10) return;
+        await reconcile(env, a.user_id, a);
+        return;
+      }
       await ensurePlan(env, a);
       if (await dispatchAutomation(env, a)) dispatched++;
     } catch {
       /* One unavailable provider cannot stop the other members. */
     }
-  }
+  };
+  // Side by side, so one slow account does not delay everyone else.
+  for (let i = 0; i < automations.length; i += 8)
+    await Promise.all(automations.slice(i, i + 8).map(work));
   return { checked: automations.length, dispatched };
+}
+// What really happened last for each account: the newest slot that was tried.
+export async function lastSlots(env: Env, automationIds: string[]) {
+  const rows = (
+    await env.DB.prepare(
+      "SELECT * FROM (SELECT automation_id,account_id,status,detail,planned_at,started_at,ROW_NUMBER() OVER(PARTITION BY automation_id,account_id ORDER BY planned_at DESC) AS n FROM schedule_jobs WHERE automation_id IN(SELECT value FROM json_each(?)) AND planned_at BETWEEN ? AND ? AND status NOT IN('cancelled','skipped') AND NOT(status='pending' AND started_at IS NULL)) WHERE n=1",
+    )
+      .bind(JSON.stringify(automationIds), now() - 7 * 86400, now())
+      .all<any>()
+  ).results;
+  return (automationId: string, accountId: string) =>
+    rows.find(
+      (r) => r.automation_id === automationId && r.account_id === accountId,
+    ) || null;
+}
+const SYNC_FRESH = 600;
+// Reads the Sheet again. Automatic requests are skipped while the last read is recent.
+export async function requestSync(
+  env: Env,
+  a: ScheduledAutomation,
+  options: { requestId?: string; automatic?: boolean } = {},
+): Promise<{ state: "running" | "fresh" | "off" | "failed"; reason?: string }> {
+  if (
+    !a.scheduler_enabled ||
+    !a.flow_id ||
+    !["running", "paused"].includes(a.status)
+  )
+    return { state: "off" };
+  const at = now();
+  const last = await env.DB.prepare(
+    "SELECT status,planned_at,detail FROM schedule_jobs WHERE automation_id=? AND account_id='_sync' AND planned_at>=? ORDER BY planned_at DESC LIMIT 1",
+  )
+    .bind(a.id, at - PRESS_WINDOW)
+    .first<any>();
+  // A read that has not begun will also see the newest rows, so join it. One that is
+  // already under way may have passed them, so a real request gets its own read next.
+  if (
+    last &&
+    (["pending", "dispatched"].includes(last.status) ||
+      (options.automatic && ["claimed", "started"].includes(last.status)))
+  ) {
+    await dispatchDue(env, a);
+    return { state: "running" };
+  }
+  if (options.automatic) {
+    const oldest = await env.DB.prepare(
+      "SELECT MIN(synced_at) AS at FROM queue_snapshots WHERE automation_id=?",
+    )
+      .bind(a.id)
+      .first<{ at: number | null }>();
+    if (
+      (oldest?.at && oldest.at > at - SYNC_FRESH) ||
+      (last && last.planned_at > at - SYNC_FRESH)
+    )
+      return { state: "fresh" };
+  }
+  const requestId = options.requestId || id();
+  const config = JSON.parse(a.applied_config || a.config);
+  await env.DB.prepare(
+    "INSERT OR IGNORE INTO schedule_jobs(id,automation_id,account_id,account_name,schedule_revision,planned_at,local_day,status,detail,origin,batch_id) VALUES(?,?,'_sync','_sync',?,?,?,'pending','sync','sync','')",
+  )
+    .bind(
+      requestId,
+      a.id,
+      a.applied_revision,
+      last && last.planned_at >= at ? last.planned_at + 1 : at,
+      localDay(at, config.timeZone || "UTC"),
+    )
+    .run();
+  const result = await dispatchDue(env, a);
+  const job = await env.DB.prepare(
+    "SELECT status FROM schedule_jobs WHERE id=?",
+  )
+    .bind(requestId)
+    .first<{ status: string }>();
+  // Still waiting its turn behind another run counts as running.
+  if (
+    result.started ||
+    job?.status !== "pending" ||
+    !result.reason ||
+    result.reason.startsWith("Another run")
+  )
+    return { state: "running" };
+  await env.DB.prepare(
+    "UPDATE schedule_jobs SET status='missed',detail=? WHERE id=? AND status='pending'",
+  )
+    .bind(result.reason, requestId)
+    .run();
+  return { state: "failed", reason: result.reason };
 }
 export const dispatcher = new Hono<AppEnv>();
 dispatcher.post("/tick", async (c) => {
@@ -376,7 +601,13 @@ scheduleCallbacks.post("/:id/:token/claim", async (c) => {
     await c.env.DB.prepare(
       "UPDATE schedule_jobs SET status='claimed',lease_token=? WHERE automation_id=? AND status='dispatched' AND schedule_revision=? AND planned_at>=? AND (?='running' OR account_id='_sync') RETURNING id,account_id,account_name",
     )
-      .bind(token, a.id, a.applied_revision, at - 300, a.status)
+      .bind(
+        token,
+        a.id,
+        a.applied_revision,
+        at - LATE_WINDOW - RUN_LIMIT,
+        a.status,
+      )
       .all<any>()
   ).results;
   const commands = (
@@ -465,6 +696,15 @@ scheduleCallbacks.post("/:id/:token/finish", async (c) => {
         outcome: z.string().max(300),
       })
       .parse(await c.req.json());
+  // The engine put this pin back in the queue, so the same slot may try again.
+  if (body.outcome === "pinterest problem") {
+    const again = await c.env.DB.prepare(
+      `UPDATE schedule_jobs SET status='pending',lease_token=NULL,remote_run_id=NULL,started_at=?,detail='Pinterest did not answer. Trying again.' WHERE id=? AND automation_id=? AND lease_token=? AND status IN('started','claimed') AND attempts<${MAX_STARTS} AND planned_at>=?`,
+    )
+      .bind(now(), body.id, a.id, body.token, now() - LATE_WINDOW)
+      .run();
+    if (again.meta.changes) return c.json({ ok: true });
+  }
   await c.env.DB.prepare(
     "UPDATE schedule_jobs SET status=?,finished_at=?,detail=? WHERE id=? AND automation_id=? AND lease_token=? AND status IN('started','claimed')",
   )
@@ -606,9 +846,9 @@ queue.get("/:id/queue", async (c) => {
   ).results;
   const schedule = (
     await c.env.DB.prepare(
-      "SELECT id,account_id,planned_at,status,detail,batch_id FROM schedule_jobs WHERE automation_id=? AND ((planned_at>=? AND status='pending') OR status='review') ORDER BY planned_at LIMIT 300",
+      "SELECT id,account_id,planned_at,status,detail,batch_id FROM schedule_jobs WHERE automation_id=? AND ((planned_at>=? AND status='pending') OR (status='review' AND planned_at>=?)) ORDER BY planned_at LIMIT 300",
     )
-      .bind(a.id, now())
+      .bind(a.id, now(), now() - 3 * 86400)
       .all()
   ).results;
   const commands = (
@@ -625,7 +865,43 @@ queue.get("/:id/queue", async (c) => {
       .bind(a.id, now() - 3 * 86400)
       .all()
   ).results;
+  const last = await lastSlots(c.env, [a.id]);
+  const sync = await c.env.DB.prepare(
+    "SELECT status,detail,planned_at,finished_at FROM schedule_jobs WHERE automation_id=? AND account_id='_sync' AND planned_at>=? ORDER BY planned_at DESC LIMIT 1",
+  )
+    .bind(a.id, now() - PRESS_WINDOW)
+    .first<any>();
   return c.json({
+    status: a.status,
+    errorCode: (a as any).error_code,
+    health: Object.fromEntries(
+      (config.accounts || []).map((p: any) => {
+        const snap = snapshots.find((x) => x.account_id === p.id);
+        return [
+          p.id,
+          postingHealth({
+            status: a.status,
+            errorCode: (a as any).error_code,
+            on: Boolean(p.on),
+            ready: snap ? JSON.parse(snap.data).counts?.Ready || 0 : 0,
+            last: last(a.id, p.id),
+          }),
+        ];
+      }),
+    ),
+    sync: sync
+      ? {
+          state: ["pending", "dispatched", "claimed", "started"].includes(
+            sync.status,
+          )
+            ? "running"
+            : sync.status === "finished"
+              ? "done"
+              : "failed",
+          reason: plainReason(sync.detail),
+          at: sync.planned_at,
+        }
+      : null,
     schedulerEnabled: Boolean(a.scheduler_enabled),
     daySlotsEnabled: Boolean((a as any).day_slots_enabled),
     batchSchedules: await batchPolicies(c.env, a),
@@ -971,6 +1247,7 @@ queue.post("/:id/queue/run", async (c) => {
       requestId: z.uuid(),
       accountId: z.string().max(80),
       sync: z.boolean().default(false),
+      automatic: z.boolean().default(false),
     })
     .parse(await c.req.json());
   if (a.status !== "running" && !(body.sync && a.status === "paused"))
@@ -983,7 +1260,17 @@ queue.post("/:id/queue/run", async (c) => {
     account = config.accounts.find((x: any) => x.id === body.accountId && x.on);
   if (!account && !body.sync)
     throw new PublicError("account", "Choose an active Pinterest account.");
-  await rateLimit(c, `manual:${a.id}`, 3, 300);
+  if (body.sync) {
+    if (!body.automatic) await rateLimit(c, `sync:${a.id}`, 10, 300);
+    const result = await requestSync(c.env, a, {
+      requestId: body.requestId,
+      automatic: body.automatic,
+    });
+    if (result.state === "failed" && !body.automatic)
+      throw new PublicError("not_started", result.reason!, 409);
+    return c.json({ accepted: result.state === "running", ...result }, 202);
+  }
+  await rateLimit(c, `manual:${a.id}`, 6, 300);
   const at = now();
   const policy = (await batchPolicies(c.env, a)).find(
     (p: any) => p.accountId === body.accountId,
@@ -994,18 +1281,40 @@ queue.post("/:id/queue/run", async (c) => {
     .bind(
       body.requestId,
       a.id,
-      body.sync ? "_sync" : account.id,
-      body.sync ? "_sync" : account.name,
+      account.id,
+      account.name,
       a.applied_revision,
       at,
       localDay(at, config.timeZone),
-      body.sync ? "sync" : "manual",
-      body.sync ? "sync" : "manual",
-      body.sync ? "" : policy?.batchId || "",
+      "manual",
+      "manual",
+      policy?.batchId || "",
     )
     .run();
-  await dispatchAutomation(c.env, a);
-  return c.json({ accepted: true }, 202);
+  const result = await dispatchDue(c.env, a);
+  const state = await c.env.DB.prepare(
+    "SELECT status FROM schedule_jobs WHERE id=?",
+  )
+    .bind(body.requestId)
+    .first<{ status: string }>();
+  // Refused outright: say why, and do not let this press go off by surprise later.
+  if (
+    !result.started &&
+    result.reason &&
+    state?.status === "pending" &&
+    !result.reason.startsWith("Another run")
+  ) {
+    await c.env.DB.prepare(
+      "UPDATE schedule_jobs SET status='missed',detail=? WHERE id=? AND status='pending'",
+    )
+      .bind(result.reason, body.requestId)
+      .run();
+    throw new PublicError("not_started", result.reason, 409);
+  }
+  return c.json(
+    { accepted: true, ...(result.reason ? { message: result.reason } : {}) },
+    202,
+  );
 });
 queue.post("/:id/queue/commands", async (c) => {
   const a = (await owned(c)) as ScheduledAutomation;

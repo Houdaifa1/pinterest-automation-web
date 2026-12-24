@@ -4,7 +4,8 @@ import { template } from "../.build/engine";
 import { buildWebsiteFlow } from "./flow-builder.mjs";
 import { defaultState } from "../engine/panel/generator.js";
 import { owned } from "./access";
-import { pendingPlanChanges } from "./scheduler";
+import { pendingPlanChanges, releaseWaiting } from "./scheduler";
+import { startRun, usableRuns } from "./run-start";
 import { verifiedBotChat } from "./telegram";
 import {
   existingTelegramSheet,
@@ -281,6 +282,8 @@ export async function deploy(env: Env, userId: string, raw: Automation) {
       409,
     );
   const operation = await lock(env, a);
+  // Until the flow itself is touched, a failed update must not stop posting.
+  let untouched = false;
   try {
     a = (await env.DB.prepare(
       "SELECT * FROM automations WHERE id=? AND user_id=?",
@@ -288,14 +291,23 @@ export async function deploy(env: Env, userId: string, raw: Automation) {
       .bind(a.id, userId)
       .first<DeployAutomation>())!;
     if (["starting", "applying"].includes(a.status)) return { pending: true };
+    untouched =
+      a.applied_revision > 0 && ["running", "paused"].includes(a.status);
     const { integration, key } = await getIntegration(env, userId, a);
     await resolveConfig(env, userId, a, a.config);
     if (a.flow_id && a.applied_revision > 0 && a.flow_version_id) {
       const remote = await ap(key, `/flows/${encodeURIComponent(a.flow_id)}`);
+      // Never overwrite edits someone left unpublished in the Activepieces editor.
       if (
-        remote.publishedVersionId !== a.flow_version_id ||
+        remote.publishedVersionId === a.flow_version_id &&
         remote.version?.id !== a.flow_version_id
       )
+        throw new PublicError(
+          "open_draft",
+          "This flow has unpublished edits in Activepieces. Open it there, publish or discard the draft, then apply your settings again. Posting continues meanwhile.",
+          409,
+        );
+      if (remote.publishedVersionId !== a.flow_version_id)
         throw new PublicError(
           "external_change",
           "This flow changed in Activepieces. Review its current version before updating it from the website.",
@@ -394,18 +406,14 @@ export async function deploy(env: Env, userId: string, raw: Automation) {
         a.id,
       )
       .run();
-    let seed = a.seed_run_id;
-    if (seed) {
-      try {
-        const run = await ap(key, `/flow-runs/${encodeURIComponent(seed)}`);
-        if (run.flowId !== a.flow_id) seed = null;
-      } catch (e) {
-        if (e instanceof PublicError && e.code === "service_not_found")
-          seed = null;
-        else throw e;
-      }
-    }
+    // Setup needs one recent run to start from. Without one, wait for a scheduled run.
+    const recent = a.seed_run_id
+      ? (await usableRuns(key, integration.project_id, a.flow_id!))[0]
+      : undefined;
+    const seed = recent?.id || null;
+    const seedAt = recent?.at || null;
     const bootstrap = !seed;
+    untouched = false;
     const result = await install(
       env,
       userId,
@@ -417,13 +425,14 @@ export async function deploy(env: Env, userId: string, raw: Automation) {
       true,
     );
     await env.DB.prepare(
-      "UPDATE automations SET flow_version_id=?,bootstrap=?,status=?,seed_run_id=?,scheduler_enabled=? WHERE id=?",
+      "UPDATE automations SET flow_version_id=?,bootstrap=?,status=?,seed_run_id=?,seed_at=?,scheduler_enabled=? WHERE id=?",
     )
       .bind(
         result.publishedVersionId,
         bootstrap ? 1 : 0,
         bootstrap ? "starting" : "applying",
         seed,
+        seedAt,
         env.DISPATCH_KEY ? 1 : 0,
         a.id,
       )
@@ -434,29 +443,24 @@ export async function deploy(env: Env, userId: string, raw: Automation) {
         request: { status: "ENABLED" },
       });
     } else {
-      const run = await ap(
+      const run = await startRun(
+        env,
+        { ...a, seed_run_id: seed, seed_at: seedAt },
         key,
-        `/flow-runs/${encodeURIComponent(seed!)}/retry`,
-        "POST",
-        { projectId: integration.project_id, strategy: "ON_LATEST_VERSION" },
+        integration.project_id,
       );
-      if (!run?.id)
-        throw new PublicError(
-          "run_unknown",
-          "Check the latest run before starting another one.",
-          409,
-        );
       await env.DB.prepare("UPDATE automations SET last_run_id=? WHERE id=?")
-        .bind(run.id, a.id)
+        .bind(run, a.id)
         .run();
     }
     return { pending: true };
   } catch (error) {
-    await env.DB.prepare(
-      "UPDATE automations SET status='problem',error_code=? WHERE id=?",
-    )
-      .bind(error instanceof PublicError ? error.code : "deployment", a.id)
-      .run();
+    if (!untouched)
+      await env.DB.prepare(
+        "UPDATE automations SET status='problem',error_code=? WHERE id=?",
+      )
+        .bind(error instanceof PublicError ? error.code : "deployment", a.id)
+        .run();
     throw error;
   } finally {
     await unlock(env, a, operation);
@@ -681,6 +685,8 @@ async function reconcileState(env: Env, userId: string, raw: Automation) {
         a.id,
       )
       .run();
+    if (status === "running" && a.status !== "running")
+      await releaseWaiting(env, a.id).run();
     return { status };
   }
   const { integration, key } = await getIntegration(env, userId, a);
@@ -773,16 +779,18 @@ async function reconcileState(env: Env, userId: string, raw: Automation) {
       );
     await env.DB.batch([
       env.DB.prepare(
-        "UPDATE automations SET status=?,bootstrap=0,day_slots_enabled=1,batch_schedule_enabled=1,applied_config=deploy_config,applied_revision=?,seed_run_id=?,last_run_id=NULL,sheet_url=?,flow_version_id=?,error_code=NULL WHERE id=?",
+        "UPDATE automations SET status=?,bootstrap=0,day_slots_enabled=1,batch_schedule_enabled=1,applied_config=deploy_config,applied_revision=?,seed_run_id=?,seed_at=?,last_run_id=NULL,sheet_url=?,flow_version_id=?,error_code=NULL WHERE id=?",
       ).bind(
         a.resume_after_apply ? "running" : "paused",
         a.target_revision,
         run.id,
+        now(),
         sheet,
         installedVersion,
         a.id,
       ),
       ...pendingPlanChanges(env, a, a.deploy_config!, a.target_revision!),
+      releaseWaiting(env, a.id),
     ]);
     const selected = JSON.parse(a.deploy_config!)
       .accounts.filter((x: any) => x.on)
@@ -857,6 +865,13 @@ for (const action of ["pause", "resume"] as const)
       await c.env.DB.prepare("UPDATE automations SET status=? WHERE id=?")
         .bind(action === "pause" ? "paused" : "running", a.id)
         .run();
+      // Times that passed while paused stay skipped. Resuming never causes a surprise post.
+      if (action === "resume")
+        await c.env.DB.prepare(
+          "UPDATE schedule_jobs SET status='missed',detail='Posting was paused at this time.' WHERE automation_id=? AND status='pending' AND origin='scheduled' AND planned_at<?",
+        )
+          .bind(a.id, now())
+          .run();
       return c.json({ ok: true });
     } finally {
       await unlock(c.env, a, operation);
@@ -864,7 +879,7 @@ for (const action of ["pause", "resume"] as const)
   });
 deployment.post("/:id/run", async (c) => {
   const a = await owned(c);
-  if (a.status !== "running" || !a.seed_run_id)
+  if (a.status !== "running" || !a.flow_id)
     throw new PublicError(
       "first_run",
       "Wait for the first successful run before starting another.",
@@ -886,39 +901,11 @@ deployment.post("/:id/run", async (c) => {
     await c.env.DB.prepare("INSERT INTO operations VALUES(?,?,?,?,?,?,?)")
       .bind(requestId, c.get("user").id, a.id, "run", "pending", null, now())
       .run();
-    let run;
-    try {
-      run = await ap(
-        key,
-        `/flow-runs/${encodeURIComponent(a.seed_run_id)}/retry`,
-        "POST",
-        { projectId: integration.project_id, strategy: "ON_LATEST_VERSION" },
-      );
-    } catch (e) {
-      if (e instanceof PublicError && e.code === "service_not_found") {
-        await c.env.DB.prepare(
-          "UPDATE automations SET seed_run_id=NULL,status='problem',error_code='seed_expired' WHERE id=?",
-        )
-          .bind(a.id)
-          .run();
-        throw new PublicError(
-          "seed_expired",
-          "The first-run record expired. Open Summary and retry setup to restore Run now.",
-          409,
-        );
-      }
-      throw e;
-    }
-    if (!run?.id)
-      throw new PublicError(
-        "run_unknown",
-        "Check the latest run before starting another.",
-        409,
-      );
+    const run = await startRun(c.env, a, key, integration.project_id);
     await c.env.DB.prepare(
       "UPDATE operations SET status='started',remote_id=? WHERE id=?",
     )
-      .bind(run.id, requestId)
+      .bind(run, requestId)
       .run();
     return c.json({ started: true }, 202);
   } finally {

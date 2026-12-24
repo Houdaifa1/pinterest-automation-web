@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { Link } from "react-router-dom";
 import { ArrowRight, Clock, RefreshCw } from "lucide-react";
-import { api } from "./api";
+import { api, ApiError } from "./api";
 import { QueuedBatchSchedule } from "./batch-schedule";
 import { PinProgress } from "./pin-progress";
 import {
@@ -11,17 +11,26 @@ import {
   slotInput,
   shiftDay,
 } from "../shared/queue-plan";
+import { plainReason } from "../shared/posting-health";
 import type { Automation, Config } from "./types";
+function daysReady(ready: number, perDay: number) {
+  const days = Math.floor(ready / perDay);
+  if (!ready) return "No pins ready";
+  if (!days) return "Less than a day of pins ready";
+  return `About ${days} day${days === 1 ? "" : "s"} of pins ready`;
+}
 export function Queue({
   automation,
   config,
   action,
   busy,
+  onStatus,
 }: {
   automation: Automation;
   config: Config;
   action: (name: string) => Promise<boolean>;
   busy: boolean;
+  onStatus: () => void;
 }) {
   const [data, setData] = useState<any>(null),
     [error, setError] = useState<unknown>(null),
@@ -45,7 +54,8 @@ export function Queue({
     setMoving(null);
     setMoveError(null);
   };
-  const pollUntil = useRef(0);
+  const wanted = useRef(0);
+  const asked = useRef("");
   const load = async () => {
     const seq = ++loadId.current;
     try {
@@ -54,22 +64,60 @@ export function Queue({
       );
       if (seq === loadId.current) {
         setData(next);
-        setError(null);
+        if (next.status !== automation.status) onStatus();
       }
+      return next;
     } catch (e) {
       if (seq === loadId.current) setError(e);
     }
   };
+  // Something is moving: look every few seconds. Otherwise a slow look is enough.
+  const inMotion =
+    data?.sync?.state === "running" ||
+    (data?.recent || []).some((j: any) =>
+      ["dispatched", "claimed", "started"].includes(j.status),
+    );
   useEffect(() => {
-    void load();
-    const interval = setInterval(() => {
-      if (
-        document.visibilityState === "visible" &&
-        (pollUntil.current > Date.now() || Date.now() % 30000 < 5000)
-      )
-        void load();
-    }, 5000);
-    return () => clearInterval(interval);
+    const every = inMotion || wanted.current > Date.now() ? 3000 : 20000;
+    const timer = setInterval(() => {
+      if (document.visibilityState === "visible") void load();
+    }, every);
+    return () => clearInterval(timer);
+  }, [inMotion, data, day, automation.id]);
+  // Opening the page or coming back to it reads the Sheet when the last read is old.
+  const catchUp = async () => {
+    const next = await load();
+    if (!next?.schedulerEnabled || !["running", "paused"].includes(next.status))
+      return;
+    const oldest = Math.min(
+      ...config.accounts.map(
+        (a) =>
+          next.snapshots.find((s: any) => s.accountId === a.id)?.syncedAt || 0,
+      ),
+    );
+    if (
+      Date.now() / 1000 - oldest < 600 ||
+      next.sync?.state === "running" ||
+      asked.current === `${automation.id}:${oldest}`
+    )
+      return;
+    asked.current = `${automation.id}:${oldest}`;
+    await api(`/api/automations/${automation.id}/queue/run`, "POST", {
+      requestId: crypto.randomUUID(),
+      accountId: config.accounts[0]?.id || "",
+      sync: true,
+      automatic: true,
+    }).catch(() => {});
+    wanted.current = Date.now() + 90000;
+    await load();
+  };
+  useEffect(() => {
+    void catchUp();
+    const back = () => {
+      if (document.visibilityState === "visible") void catchUp();
+    };
+    document.addEventListener("visibilitychange", back);
+    return () => document.removeEventListener("visibilitychange", back);
   }, [
     automation.id,
     automation.appliedRevision,
@@ -83,28 +131,27 @@ export function Queue({
     if (
       !sync &&
       !window.confirm(
-        "Publish the next ready pin for this account now? Your normal daily cap still applies.",
+        "Post the next ready pin for this account now? Your daily limit still applies.",
       )
     )
       return;
     setWorking(true);
     setError(null);
+    setNotice("");
     try {
-      await api(`/api/automations/${automation.id}/queue/run`, "POST", {
-        requestId: crypto.randomUUID(),
-        accountId,
-        sync,
-      });
-      setNotice(
-        sync
-          ? "Queue sync requested. This does not publish pins."
-          : "Run requested. Check Activity and the confirmed pin result.",
+      const r = await api(
+        `/api/automations/${automation.id}/queue/run`,
+        "POST",
+        { requestId: crypto.randomUUID(), accountId, sync },
       );
-      pollUntil.current = Date.now() + 120000;
-      await load();
+      if (!sync)
+        setNotice(r.message || "Posting now. This takes about a minute.");
+      wanted.current = Date.now() + 90000;
     } catch (e) {
-      setError(e);
+      // The page itself shows why a read or post did not start.
+      if (!(e instanceof ApiError && e.code === "not_started")) setError(e);
     } finally {
+      await load();
       setWorking(false);
     }
   };
@@ -131,7 +178,17 @@ export function Queue({
           : [],
       })),
     profile = config.accounts.find((a) => a.id === accountId),
-    stale = snap && Date.now() / 1000 - snap.syncedAt > 900;
+    stale = snap && Date.now() / 1000 - snap.syncedAt > 900,
+    syncing = data?.sync?.state === "running",
+    health = data?.health?.[accountId],
+    age = snap ? Math.floor((Date.now() / 1000 - snap.syncedAt) / 60) : 0,
+    readAt = !snap
+      ? ""
+      : age < 1
+        ? "Updated just now"
+        : age < 60
+          ? `Updated ${age} min ago`
+          : `Updated ${slotTime(snap.syncedAt, config.timeZone)}`;
   useEffect(() => {
     if (!config.accounts.some((a) => a.id === accountId))
       setAccountId(config.accounts[0]?.id || "");
@@ -156,9 +213,10 @@ export function Queue({
   const jobLabel = (j: any) =>
     (
       ({
-        completed: "Published",
-        missed: "Missed · skipped safely",
-        review: "Needs checking",
+        completed: "Posted",
+        pending: "Trying again",
+        missed: "Missed",
+        review: "Did not go out",
         dispatched: "Starting",
         claimed: "Starting",
         started: "Publishing",
@@ -166,6 +224,9 @@ export function Queue({
         cancelled: "Cancelled",
       }) as Record<string, string>
     )[j.status] || j.status;
+  // A posted pin needs no second word next to "Posted".
+  const jobDetail = (j: any) =>
+    j.detail && j.status !== "completed" ? plainReason(j.detail) : "";
 
   const daySlots = (data?.day === day ? data.daySlots : []).filter(
     (j: any) =>
@@ -252,17 +313,34 @@ export function Queue({
                 ))}
               </select>
             </label>
-            <button disabled={working || busy} onClick={() => void load()}>
-              <RefreshCw size={15} />
-              Refresh status
-            </button>
+            <div className="queue-refresh">
+              <small role="status">
+                {syncing ? "Reading your Sheet…" : readAt}
+              </small>
+              <button
+                disabled={working || busy || syncing}
+                onClick={() =>
+                  void (data?.schedulerEnabled ? run(true) : load())
+                }
+              >
+                <RefreshCw size={15} />
+                Refresh
+              </button>
+            </div>
           </div>
           {error != null && (
             <div className="error" role="alert">
               {error instanceof Error
                 ? error.message
                 : "This action could not finish."}
-              <button onClick={() => void load()}>Try again</button>
+              <button
+                onClick={() => {
+                  setError(null);
+                  void load();
+                }}
+              >
+                Try again
+              </button>
             </div>
           )}
           {notice && (
@@ -270,47 +348,114 @@ export function Queue({
               {notice}
             </p>
           )}
+          {health && ["stop", "wait"].includes(health.level) && (
+            <div className={`health ${health.level}`} role="status">
+              <div>
+                <strong>{health.title}</strong>
+                <p>{health.detail}</p>
+                {health.at && (
+                  <small>{slotTime(health.at, config.timeZone)}</small>
+                )}
+              </div>
+              {health.fix === "restart" && (
+                <button
+                  className="primary"
+                  disabled={busy || working}
+                  onClick={() => void action("deploy")}
+                >
+                  Restart posting
+                </button>
+              )}
+              {health.fix === "refresh" && (
+                <button
+                  className="primary"
+                  disabled={busy || working}
+                  onClick={async () => {
+                    if (await action("reconcile")) await catchUp();
+                  }}
+                >
+                  Check again
+                </button>
+              )}
+              {health.fix === "resume" && (
+                <button
+                  className="primary"
+                  disabled={busy || working}
+                  onClick={() => void action("resume")}
+                >
+                  Resume
+                </button>
+              )}
+              {health.fix === "reconnect" && (
+                <Link
+                  className="button primary"
+                  to={`/automations/${automation.id}/setup?reconnect=1`}
+                >
+                  Reconnect
+                </Link>
+              )}
+              {health.fix === "attention" && (
+                <button
+                  className="primary"
+                  onClick={() => setFilter("Attention")}
+                >
+                  Show me
+                </button>
+              )}
+            </div>
+          )}
+          {data?.sync?.state === "failed" &&
+            !syncing &&
+            !["stop", "wait"].includes(health?.level) && (
+              <p className="image-error" role="status">
+                The Sheet could not be read. {data.sync.reason}
+              </p>
+            )}
           {data?.schedulerEnabled && (
             <div className="panel next-post-summary">
               <span className="eyebrow">
                 {["starting", "applying"].includes(automation.status)
-                  ? "Updating schedule"
+                  ? "Updating"
                   : automation.status === "paused" || !profile?.on
-                    ? "Posting paused"
+                    ? "Paused"
                     : automation.status !== "running"
-                      ? "Schedule needs attention"
-                      : future.length
-                        ? "Next scheduled slot"
-                        : "Preparing posting times"}
+                      ? "Stopped"
+                      : "Next post"}
               </span>
               <strong>
                 {automation.status === "running" && profile?.on && future[0]
-                  ? slotTime(future[0].planned_at, config.timeZone)
+                  ? snap && !ready
+                    ? "No pins ready"
+                    : slotTime(future[0].planned_at, config.timeZone)
                   : automation.status === "paused" || !profile?.on
-                    ? "Your queue is kept"
+                    ? "Your pins are kept"
                     : ["starting", "applying"].includes(automation.status)
                       ? "Checking your settings…"
-                      : "No confirmed future slot"}
+                      : "No time planned"}
               </strong>
               <small>
+                {snap
+                  ? ready
+                    ? `${ready} ${ready === 1 ? "pin" : "pins"} ready`
+                    : "Make new pins to continue"
+                  : "Your Sheet has not been read yet"}
                 {batchPolicy?.batchId
-                  ? `This batch · ${batchPolicy.pinsPerDay}/day · ${batchPolicy.schedule.mode === "varied" ? "Varied daily" : "Exact times"} · then account default. `
-                  : ""}
-                {config.timeZone} ·{" "}
-                {ready
-                  ? `${ready} ready pins`
-                  : snap
-                    ? "Waiting for ready pins"
-                    : "Queue not synced yet"}
+                  ? ` · ${batchPolicy.pinsPerDay} a day for this batch`
+                  : profile?.pinsPerDay
+                    ? ` · ${profile.pinsPerDay} a day`
+                    : ""}
+                {` · ${config.timeZone}`}
               </small>
-              {snap?.health &&
-                !["OK", "Off"].includes(snap.health) &&
-                !(snap.health === "Queue empty" && ready > 0) && (
-                  <p role="status">
-                    Last account check{snap.lastRun ? ` (${snap.lastRun})` : ""}
-                    : {snap.health}
-                  </p>
-                )}
+              {automation.status === "running" && profile?.on && ready > 0 && (
+                <div className="button-row">
+                  <button
+                    disabled={working || busy || inMotion}
+                    onClick={() => void run(false)}
+                  >
+                    Post next pin now
+                  </button>
+                </div>
+              )}
             </div>
           )}
           {!data ? (
@@ -319,17 +464,14 @@ export function Queue({
             </div>
           ) : !snap ? (
             <div className="empty">
-              <h3>No queue sync yet</h3>
-              <p>
-                The first sync reads the actual account Sheet. Missing data is
-                not an empty queue.
-              </p>
+              <h3>{syncing ? "Reading your Sheet…" : "Not read yet"}</h3>
+              <p>Your pins show here after the first read of your Sheet.</p>
               {data.schedulerEnabled ? (
                 <button
                   disabled={working || busy}
                   onClick={() => void run(true)}
                 >
-                  Sync queue
+                  Read my Sheet
                 </button>
               ) : (
                 <button
@@ -377,13 +519,13 @@ export function Queue({
                 <div className="section-heading">
                   <strong>
                     {profile?.on && profile.pinsPerDay
-                      ? `About ${Math.floor(ready / (batchPolicy?.pinsPerDay || profile.pinsPerDay))} days ready`
+                      ? daysReady(
+                          ready,
+                          batchPolicy?.pinsPerDay || profile.pinsPerDay,
+                        )
                       : "Posting is off"}
                   </strong>
-                  <small>
-                    Last synced{" "}
-                    {new Date(snap.syncedAt * 1000).toLocaleString("en")}
-                  </small>
+                  <small>{syncing ? "Reading your Sheet…" : readAt}</small>
                 </div>
                 <PinProgress
                   ready={ready}
@@ -391,22 +533,16 @@ export function Queue({
                   held={review}
                   total={total}
                 />
-                <p className="inline-help">
-                  Counts reflect recorded Sheet rows. Ready pins still pass
-                  publishing checks.{" "}
-                  {stale ? "This view is stale; sync before editing. " : ""}
-                  {!snap.complete ? "The source scan is incomplete. " : ""}
-                  Preview shows up to 500 pins. Coverage is an estimate,
-                  including future-dated rows.
-                </p>
+                {!snap.complete && (
+                  <p className="inline-help">
+                    Some rows could not be read, so these numbers may be low.
+                  </p>
+                )}
               </div>
               <div className="queue-content">
                 <div>
                   <div className="section-heading">
                     <h3>Pin queue</h3>
-                    <button disabled={working} onClick={() => void run(true)}>
-                      Sync queue
-                    </button>
                   </div>
                   <div className="queue-filters" aria-label="Show pins">
                     {[
@@ -431,7 +567,7 @@ export function Queue({
                     <div className="empty">
                       <h3>
                         {filter === "Ready"
-                          ? "No ready pins in this preview"
+                          ? "No pins ready"
                           : "No pins in this view"}
                       </h3>
                       <Link
@@ -560,9 +696,8 @@ export function Queue({
                     </div>
                   )}
                   <p className="inline-help">
-                    Planned slots use Sheet order and Publish after dates.
-                    Actual posting still checks media, products, daily caps and
-                    Pinterest; an invalid pin may be skipped.
+                    Pins post in this order. Each one is checked first, and a
+                    pin with a problem is skipped and shown in Needs attention.
                   </p>
                 </div>
                 <aside className="panel upcoming-plan">
@@ -647,7 +782,7 @@ export function Queue({
                         j.planned_at < Date.now() / 1000 ? (
                           <small>
                             {jobLabel(j)}
-                            {j.detail ? ` · ${j.detail}` : ""}
+                            {jobDetail(j) && ` · ${jobDetail(j)}`}
                           </small>
                         ) : moving?.id === j.id ? (
                           <div className="slot-edit-fields">
@@ -782,7 +917,7 @@ export function Queue({
                       <div className="slot-result" key={j.id}>
                         <time>{slotTime(j.planned_at, config.timeZone)}</time>
                         <strong>{jobLabel(j)}</strong>
-                        {j.detail && <small>{j.detail}</small>}
+                        {jobDetail(j) && <small>{jobDetail(j)}</small>}
                       </div>
                     ))
                   ) : (
@@ -791,14 +926,6 @@ export function Queue({
                   <Link to={`/automations/${automation.id}/runs`}>
                     View Activepieces runs
                   </Link>
-                  {(data.schedule || []).some(
-                    (j: any) => j.status === "review",
-                  ) && (
-                    <p className="image-error">
-                      An execution needs review. Check Activity before another
-                      attempt.
-                    </p>
-                  )}
                 </aside>
               </div>
             </>
@@ -806,9 +933,8 @@ export function Queue({
           <details className="panel automation-controls">
             <summary>Automation controls</summary>
             <p>
-              Posting follows the saved schedule. Run now is optional and uses
-              the next ready pin. Pausing keeps your queue; a publish already
-              started may still finish.
+              Pausing keeps your pins. A post that already started may still go
+              out.
             </p>
             <div className="button-row">
               <button
@@ -822,16 +948,6 @@ export function Queue({
                 {automation.status === "paused"
                   ? "Resume automation"
                   : "Pause automation"}
-              </button>
-              <button
-                disabled={
-                  working ||
-                  automation.status !== "running" ||
-                  !data?.schedulerEnabled
-                }
-                onClick={() => void run(false)}
-              >
-                Post next pin now
               </button>
               {automation.sheetUrl && (
                 <a

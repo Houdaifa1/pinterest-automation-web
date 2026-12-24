@@ -74,13 +74,34 @@ export async function ap(
         "This flow or connection is no longer available. Refresh connections.",
         409,
       );
+    if (response.status === 402)
+      throw new PublicError(
+        "credits",
+        "Your Activepieces plan has no run credits left. Posting continues when they renew or you upgrade.",
+        409,
+      );
+    if (response.status === 410)
+      throw new PublicError(
+        "run_expired",
+        "Activepieces deleted this old run.",
+        409,
+      );
+    if ([400, 409, 422].includes(response.status))
+      throw new PublicError(
+        "service_refused",
+        "Activepieces refused this action. Refresh its status before trying again.",
+        409,
+      );
     throw new PublicError(
       "service_error",
       "Activepieces could not finish this action. Refresh its status before trying again.",
       502,
     );
   }
-  if (response.status === 204 || method === "DELETE") {await response.body?.cancel(); return null;}
+  if (response.status === 204 || method === "DELETE") {
+    await response.body?.cancel();
+    return null;
+  }
   try {
     return (await response.json()) as any;
   } catch {

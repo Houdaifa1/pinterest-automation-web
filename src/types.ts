@@ -1,3 +1,4 @@
+import type { Health } from "../shared/posting-health";
 export type Language = "en" | "fr" | "ar";
 export interface User {
   id: string;
@@ -69,6 +70,7 @@ export interface Automation {
     complete: boolean;
     nextAt: number | null;
     attention: number;
+    health?: Health;
   }[];
   intent: "new" | "existing";
   createdAt: number;

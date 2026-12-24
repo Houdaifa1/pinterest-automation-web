@@ -1,3 +1,4 @@
+import { inTrouble } from "../shared/posting-health";
 import React, {
   createContext,
   useContext,
@@ -650,15 +651,21 @@ function Home() {
                                   <small>
                                     {a.status === "paused" || !account.on
                                       ? "Posting paused"
-                                      : summary.nextAt && a.schedulerEnabled
-                                        ? `Next slot ${slotTime(summary.nextAt, a.config.timeZone || "UTC")}`
-                                        : "No next slot confirmed"}
+                                      : !summary.ready
+                                        ? "No pins ready"
+                                        : summary.nextAt && a.schedulerEnabled
+                                          ? `Next post ${slotTime(summary.nextAt, a.config.timeZone || "UTC")}`
+                                          : "No time planned"}
                                   </small>
+                                  {summary.health &&
+                                    inTrouble(summary.health) && (
+                                      <small className="image-error">
+                                        {summary.health.title}.{" "}
+                                        {summary.health.detail}
+                                      </small>
+                                    )}
                                   <small>
-                                    {summary.attention
-                                      ? `${summary.attention} recent slots need attention · `
-                                      : ""}
-                                    Synced{" "}
+                                    Updated{" "}
                                     {slotTime(
                                       summary.syncedAt,
                                       a.config.timeZone || "UTC",
@@ -670,7 +677,7 @@ function Home() {
                                 <small>
                                   {a.deployed
                                     ? a.schedulerEnabled
-                                      ? "Waiting for first queue sync"
+                                      ? "Your Sheet has not been read yet"
                                       : "Live queue not connected"
                                     : "Finish setup"}
                                 </small>
@@ -1078,41 +1085,44 @@ function AutomationPage() {
             <ArrowLeft size={15} />
             {t("all")}
           </Link>
-          {automation.deployed && automation.appliedRevision > 0 && (
-            <button
-              disabled={actionPending || saving}
-              onClick={async () => {
-                const hasEdits =
-                  automation.revision !== automation.appliedRevision ||
-                  pending.current ||
-                  Object.values(accountEdits).some(Boolean);
-                if (
-                  hasEdits &&
-                  !window.confirm(
-                    "Replace website edits with the published Activepieces settings? Your saved versions remain in History.",
+          {automation.deployed &&
+            automation.appliedRevision > 0 &&
+            (tab === "settings" ||
+              automation.errorCode === "external_change") && (
+              <button
+                disabled={actionPending || saving}
+                onClick={async () => {
+                  const hasEdits =
+                    automation.revision !== automation.appliedRevision ||
+                    pending.current ||
+                    Object.values(accountEdits).some(Boolean);
+                  if (
+                    hasEdits &&
+                    !window.confirm(
+                      "Replace website edits with the published Activepieces settings? Your saved versions remain in History.",
+                    )
                   )
-                )
-                  return;
-                setBusy(true);
-                try {
-                  await flush();
-                  await api(`/api/automations/${id}/sync`, "POST", {
-                    revision: current.current!.revision,
-                    discard: Boolean(hasEdits),
-                  });
-                  await load();
-                  setError(null);
-                  notify("Loaded published Activepieces settings.");
-                } catch (e) {
-                  setError(e);
-                } finally {
-                  setBusy(false);
-                }
-              }}
-            >
-              Refresh from Activepieces
-            </button>
-          )}
+                    return;
+                  setBusy(true);
+                  try {
+                    await flush();
+                    await api(`/api/automations/${id}/sync`, "POST", {
+                      revision: current.current!.revision,
+                      discard: Boolean(hasEdits),
+                    });
+                    await load();
+                    setError(null);
+                    notify("Loaded published Activepieces settings.");
+                  } catch (e) {
+                    setError(e);
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+              >
+                Refresh from Activepieces
+              </button>
+            )}
           {automation.errorCode === "external_change" && (
             <Notice>
               Activepieces changed. Refresh from Activepieces to load its
@@ -1220,6 +1230,14 @@ function AutomationPage() {
                     config={draft}
                     action={action}
                     busy={actionPending}
+                    onStatus={() =>
+                      void api(`/api/automations/${id}`)
+                        .then((r) => {
+                          setAutomation(r.automation);
+                          current.current = r.automation;
+                        })
+                        .catch(() => {})
+                    }
                   />
                 </>
               ) : tab === "accounts" ? (
@@ -3409,10 +3427,11 @@ function Pins({
             {selected && (
               <>
                 <p>
-                  {selected.total.toLocaleString()} pins for @
-                  {selected.username}. The prompt creates the content; copying
-                  it does not queue or publish pins. Running the prompt checks
-                  access, creates the pins and marks verified pins Ready.
+                  {selected.total.toLocaleString()}{" "}
+                  {selected.total === 1 ? "pin" : "pins"} for @
+                  {selected.username}. Copy the prompt, paste it in Codex and
+                  send it. Codex makes the pins and saves them in your Sheet.
+                  They show in your Queue and post at your posting times.
                 </p>
                 {selected.selectionPending && (
                   <p>
@@ -3465,7 +3484,7 @@ function Pins({
                   <pre className="prompt-preview">{selected.prompt}</pre>
                 </details>
                 <button
-                  className="primary"
+                  className="primary copy-prompt"
                   onClick={async () => {
                     try {
                       await navigator.clipboard.writeText(selected.prompt);
@@ -3475,7 +3494,7 @@ function Pins({
                         {},
                       );
                       notify(
-                        "Prompt copied. Run it to create, check and mark the pins Ready.",
+                        "Prompt copied. Paste it in Codex and send it. The pins show in your Queue when they are Ready.",
                       );
                     } catch (e) {
                       setError(e);

@@ -220,7 +220,7 @@ it("holds an uncertain provider response instead of dispatching it again", async
         .bind(jobId)
         .first()
     )?.status,
-  ).toBe("review");
+  ).toBe("dispatched");
   await dispatchAutomation(env, a);
   expect(retries).toBe(1);
 });

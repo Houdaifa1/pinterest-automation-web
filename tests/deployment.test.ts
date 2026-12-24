@@ -160,6 +160,9 @@ function provider() {
     running() {
       runStatus = "RUNNING";
     },
+    draft() {
+      version++;
+    },
     republish() {
       version++;
       published = "version-" + version;
@@ -397,4 +400,84 @@ it("status checks wait for active updates and overlapping reconciliation does no
   ]);
   expect(outcomes.some((x) => x.status === "running")).toBe(true);
   expect((await fresh()).status).toBe("running");
+});
+it("applies new settings after Activepieces deleted the first run", async () => {
+  const a = await setup(),
+    remote = provider();
+  await deploy(env, "member", a);
+  await reconcile(env, "member", await fresh());
+  const change = () =>
+    env.DB.prepare(
+      "UPDATE automations SET seed_run_id='deleted-run',revision=revision+1",
+    ).run();
+  await change();
+  await deploy(env, "member", await fresh());
+  expect(await fresh()).toMatchObject({
+    status: "applying",
+    seed_run_id: "seed-run",
+  });
+  expect(
+    remote.calls.filter((c) => c.path.endsWith("/flow-runs/seed-run/retry")),
+  ).toHaveLength(1);
+});
+it("waits for a scheduled run, on the same flow, when no recent run is left", async () => {
+  const a = await setup(),
+    remote = provider();
+  await deploy(env, "member", a);
+  await reconcile(env, "member", await fresh());
+  await env.DB.prepare(
+    "UPDATE automations SET seed_run_id='deleted-run',revision=revision+1",
+  ).run();
+  remote.noRuns();
+  await deploy(env, "member", await fresh());
+  expect(await fresh()).toMatchObject({ status: "starting", bootstrap: 1 });
+  expect(remote.created).toBe(1);
+  expect(remote.calls.some((c) => c.path.endsWith("/retry"))).toBe(false);
+});
+
+it("explains an open draft instead of overwriting it", async () => {
+  const a = await setup(),
+    remote = provider();
+  await deploy(env, "member", a);
+  await reconcile(env, "member", await fresh());
+  await env.DB.prepare("UPDATE automations SET revision=revision+1").run();
+  remote.draft();
+  const before = remote.calls.length;
+  await expect(deploy(env, "member", await fresh())).rejects.toMatchObject({
+    code: "open_draft",
+  });
+  expect(
+    remote.calls.slice(before).some((c) => c.body?.type === "IMPORT_FLOW"),
+  ).toBe(false);
+  expect((await fresh()).status).toBe("running");
+});
+
+it("keeps a post that waits for a restart, even when other settings changed", async () => {
+  const a = await setup(),
+    remote = provider();
+  await deploy(env, "member", a);
+  await reconcile(env, "member", await fresh());
+  const { applied_revision } = await fresh();
+  await env.DB.prepare(
+    "INSERT INTO schedule_jobs(id,automation_id,account_id,account_name,schedule_revision,planned_at,local_day,status,started_at,detail) VALUES('waiting',?,'profile','testprofile',?,unixepoch()-60,'2026-12-24','pending',unixepoch()-30,'Press Restart posting.')",
+  )
+    .bind(firstId, applied_revision)
+    .run();
+  await env.DB.prepare(
+    "UPDATE automations SET config=json_set(config,'$.lowQueue',3),revision=revision+1",
+  ).run();
+  await deploy(env, "member", await fresh());
+  await reconcile(env, "member", await fresh());
+  expect((await fresh()).status).toBe("running");
+  expect(
+    await env.DB.prepare(
+      "SELECT * FROM schedule_jobs WHERE id='waiting'",
+    ).first(),
+  ).toMatchObject({
+    status: "pending",
+    started_at: null,
+    detail: null,
+    schedule_revision: applied_revision + 1,
+  });
+  expect(remote.created).toBe(1);
 });
