@@ -44,8 +44,27 @@ import {
   type ScheduleValue,
 } from "./posting-schedule";
 import { validSchedule } from "../shared/posting-schedule";
+import {
+  linkKind,
+  splitLinks,
+  validLink,
+  type LinkKind,
+} from "../shared/link-kind";
+import {
+  linksFromSources,
+  maxLinks,
+  sourcesFromLinks,
+} from "../shared/pin-request";
+import { requestSource, SourceEditor, sourceTotal } from "./source-editor";
 import { References } from "./references";
-import { detectedConfig, connectionsReady, newPinterestAccount } from "./setup";
+import {
+  connectionsReady,
+  detectedConfig,
+  emailReady,
+  newPinterestAccount,
+  withoutMissingEmail,
+} from "./setup";
+import { CategorySelect, PickAccounts } from "./pick-accounts";
 import { downloadBatch } from "./batch-package.mjs";
 import { translate, type Message } from "./i18n";
 import type {
@@ -175,8 +194,15 @@ function Status({
 function ErrorBox({ error, retry }: { error: unknown; retry?: () => void }) {
   const { language, t } = useWorkspace();
   const { id } = useParams();
+  const box = useRef<HTMLDivElement>(null);
+  // The button that failed can be far below. Never hide the reason.
+  useEffect(() => {
+    const place = box.current?.getBoundingClientRect();
+    if (place && (place.top < 0 || place.bottom > window.innerHeight))
+      box.current?.scrollIntoView({ block: "center" });
+  }, []);
   return (
-    <div className="error" role="alert">
+    <div className="error" role="alert" ref={box}>
       {language === "en" && error instanceof Error ? error.message : t("error")}
       {error instanceof ApiError && error.code === "sign_in" ? (
         <a className="button" href="/auth/start">
@@ -553,24 +579,7 @@ function Home() {
         <div>
           <h1>{t("automations")}</h1>
         </div>
-        <button
-          className="primary"
-          onClick={() => {
-            setCreateMode("choice");
-            setCreating(true);
-          }}
-          disabled={busy}
-        >
-          <Plus size={18} />
-          {t("create")}
-        </button>
-      </div>
-      {error != null && <ErrorBox error={error} retry={load} />}
-      {loading ? (
-        <Empty title={t("loading")} />
-      ) : !items.length ? (
-        <Empty title={t("empty")}>
-          <p>{t("emptyCopy")}</p>
+        {items.length > 0 && (
           <button
             className="primary"
             onClick={() => {
@@ -581,6 +590,22 @@ function Home() {
           >
             <Plus size={18} />
             {t("create")}
+          </button>
+        )}
+      </div>
+      {error != null && <ErrorBox error={error} retry={load} />}
+      {loading ? (
+        <Empty title={t("loading")} />
+      ) : !items.length ? (
+        <Empty title={t("empty")}>
+          <p>{t("emptyCopy")}</p>
+          <button
+            className="primary big"
+            onClick={() => void create("new")}
+            disabled={busy}
+          >
+            {busy ? t("loading") : "Start setup"}
+            <ArrowRight size={16} />
           </button>
         </Empty>
       ) : (
@@ -602,7 +627,7 @@ function Home() {
                   <Link
                     className="card-open"
                     aria-label={`Open ${a.name}`}
-                    to={`/automations/${a.id}/${a.status === "draft" ? "setup" : "summary"}`}
+                    to={`/automations/${a.id}/${a.deployed ? "summary" : "setup"}`}
                   >
                     <h2>
                       {a.name}
@@ -1129,35 +1154,38 @@ function AutomationPage() {
               published settings before applying website edits.
             </Notice>
           )}
-          {automation.deployed && automation.appliedRevision === 0 && (
-            <Notice>
-              {automation.status === "problem" ? (
-                <>
-                  <p>
-                    {automation.errorCode === "setup_changed"
-                      ? "The flow was republished in Activepieces before setup was confirmed. The website is still waiting for its original version."
-                      : automation.errorCode === "first_run_missing"
-                        ? "Activepieces has not recorded the first scheduled run. Its one-time setup time has passed."
-                        : "The first setup run could not be confirmed. Check your connections, then retry."}
-                  </p>
-                  <p>
-                    Retry applies your saved website settings to the same flow
-                    and schedules a new setup check. Your existing Sheet is
-                    kept.
-                  </p>
-                  <button
-                    className="primary"
-                    disabled={actionPending || saving}
-                    onClick={() => void action("deploy")}
-                  >
-                    Retry first run
-                  </button>
-                </>
-              ) : automation.status === "starting" ? (
-                <p>{t("firstRun")}</p>
-              ) : null}
-            </Notice>
-          )}
+          {automation.deployed &&
+            automation.appliedRevision === 0 &&
+            (automation.status === "problem" ||
+              (automation.status === "starting" && tab !== "summary")) && (
+              <Notice>
+                {automation.status === "problem" ? (
+                  <>
+                    <p>
+                      {automation.errorCode === "setup_changed"
+                        ? "The flow was republished in Activepieces before setup was confirmed. The website is still waiting for its original version."
+                        : automation.errorCode === "first_run_missing"
+                          ? "Activepieces has not recorded the first scheduled run. Its one-time setup time has passed."
+                          : "The first setup run could not be confirmed. Check your connections, then retry."}
+                    </p>
+                    <p>
+                      Retry applies your saved website settings to the same flow
+                      and schedules a new setup check. Your existing Sheet is
+                      kept.
+                    </p>
+                    <button
+                      className="primary"
+                      disabled={actionPending || saving}
+                      onClick={() => void action("deploy")}
+                    >
+                      Retry first run
+                    </button>
+                  </>
+                ) : automation.status === "starting" ? (
+                  <p>{t("firstRun")}</p>
+                ) : null}
+              </Notice>
+            )}
           {error != null && (
             <ErrorBox
               error={error}
@@ -1334,22 +1362,28 @@ function Setup({
   const { t } = useWorkspace(),
     navigate = useNavigate(),
     location = useLocation();
+  // A new member needs two screens: connect Activepieces, then the accounts.
+  const fresh = automation.intent === "new" && !automation.deployed;
   const [step, setStep] = useState(
-      location.search.includes("notifications=1")
-        ? 1
-        : location.search.includes("review=1")
-          ? 3
-          : location.search.includes("reconnect=1")
-            ? 0
-            : location.search.includes("connections=1")
-              ? 2
-              : automation.sheetUrl ||
-                  ["starting", "applying"].includes(automation.status)
-                ? 3
-                : Math.max(
-                    automation.setupStep || 0,
-                    automation.connected ? 1 : 0,
-                  ),
+      fresh
+        ? automation.connected && !location.search.includes("reconnect=1")
+          ? 2
+          : 0
+        : location.search.includes("notifications=1")
+          ? 1
+          : location.search.includes("review=1")
+            ? 3
+            : location.search.includes("reconnect=1")
+              ? 0
+              : location.search.includes("connections=1")
+                ? 2
+                : automation.sheetUrl ||
+                    ["starting", "applying"].includes(automation.status)
+                  ? 3
+                  : Math.max(
+                      automation.setupStep || 0,
+                      automation.connected ? 1 : 0,
+                    ),
     ),
     [key, setKey] = useState(""),
     [projects, setProjects] = useState<{ choice: string; name: string }[]>([]),
@@ -1391,8 +1425,9 @@ function Setup({
           !location.search.includes("notifications=1"))
       )
         setStep(
-          (automation.intent === "existing" && result.flows.length) ||
-            connectionsReady(next, result.connections, reusedBot)
+          !fresh &&
+            ((automation.intent === "existing" && result.flows.length) ||
+              connectionsReady(next, result.connections, reusedBot))
             ? 3
             : 2,
         );
@@ -1413,16 +1448,28 @@ function Setup({
     discovered.current = true;
     void discover(draft);
   }, [automation.connected]);
+  const picked = useRef(false);
   useEffect(() => {
     if (!connections.length) return;
     const next = detectedConfig(draft, connections);
+    const pinterest = connections.filter(
+      (c: Connection) => c.service === "pinterest" && c.status === "ACTIVE",
+    );
+    if (
+      fresh &&
+      !picked.current &&
+      !next.accounts.length &&
+      pinterest.length === 1
+    )
+      next.accounts = [newPinterestAccount(pinterest[0])];
+    if (next.accounts.length) picked.current = true;
     if (JSON.stringify(next) !== JSON.stringify(draft)) edit(next);
   }, [connections]);
   useEffect(() => {
     if (step !== 2) return;
     const poll = setInterval(() => {
       if (document.visibilityState === "visible") void refresh();
-    }, 12000);
+    }, 6000);
     const focus = () => void refresh();
     window.addEventListener("focus", focus);
     return () => {
@@ -1512,16 +1559,17 @@ function Setup({
   const importing = automation.intent === "existing" && !automation.deployed;
   const openExisting = async (
     section: "summary" | "notifications" | "accounts" = "summary",
+    flow: any = selectedFlow,
   ) => {
-    if (!selectedFlow || working) return;
+    if (!flow || working) return;
     setWorking(true);
     setError(null);
     try {
-      let targetId = selectedFlow.websiteAutomationId;
+      let targetId = flow.websiteAutomationId;
       if (!targetId) {
         await flush();
         await api(`/api/automations/${automation.id}/adopt`, "POST", {
-          choice: selectedFlow.choice,
+          choice: flow.choice,
         });
         targetId = automation.id;
         const saved = await load();
@@ -1544,16 +1592,180 @@ function Setup({
       setWorking(false);
     }
   };
+  const has = (service: string) =>
+    connections.some(
+      (c: Connection) => c.service === service && c.status === "ACTIVE",
+    );
+  const mailReady = emailReady(draft, connections),
+    startConfig = withoutMissingEmail(draft, connections),
+    canStart = connectionsReady(
+      startConfig,
+      connections,
+      botReady || reusedBot,
+    );
+  const googleWithoutEmail = connections.some(
+    (c: Connection) => c.id === draft.google && !c.identity.includes("@"),
+  );
+  const needsGoogleEmail = Boolean(draft.google && !draft.botEmail);
+  const missing = [
+    ...(needsGoogleEmail ? ["your Google email"] : []),
+    ...(!draft.google
+      ? [has("google") ? "a Google Sheets account" : "Google Sheets"]
+      : []),
+    ...(!has("pinterest")
+      ? ["Pinterest"]
+      : !draft.accounts.length
+        ? ["a Pinterest account to post on"]
+        : []),
+    ...(draft.notifyTelegram && !botReady && !reusedBot
+      ? ["the Telegram test message"]
+      : []),
+  ];
+  const unlinked = flows.filter((f: any) => !f.websiteAutomationId);
+  const start = async () => {
+    if (startConfig !== draft) edit(startConfig);
+    if (await action("deploy"))
+      navigate(`/automations/${automation.id}/summary`);
+  };
+  const alerts = (
+    <>
+      <Field label={t("email")}>
+        <input
+          type="email"
+          value={draft.emailTo}
+          onChange={(e) => edit({ ...draft, emailTo: e.target.value })}
+        />
+      </Field>
+      <label className="check-row">
+        <input
+          type="checkbox"
+          checked={draft.notifyEmail}
+          onChange={(e) => edit({ ...draft, notifyEmail: e.target.checked })}
+        />
+        {t("gmail")}
+      </label>
+      <label className="check-row">
+        <input
+          type="checkbox"
+          checked={draft.notifyTelegram}
+          onChange={(e) => edit({ ...draft, notifyTelegram: e.target.checked })}
+        />
+        {t("telegramOptional")}
+      </label>
+      {!draft.notifyEmail && !draft.notifyTelegram && (
+        <p className="inline-help">{t("needNotification")}</p>
+      )}
+      {draft.notifyTelegram && (
+        <>
+          {connections.some(
+            (c: Connection) =>
+              c.service === "telegram" && c.status === "ACTIVE",
+          ) &&
+            !addingBot && (
+              <>
+                <ConnectionSelect
+                  service="telegram"
+                  value={draft.telegram}
+                  connections={connections}
+                  onChange={(telegram) => edit({ ...draft, telegram })}
+                />
+                <Notice>
+                  {t(
+                    reusedBot || botReady
+                      ? "existingBotReady"
+                      : "existingBotNeedsSetup",
+                  )}
+                </Notice>
+              </>
+            )}
+          <button onClick={() => setAddingBot(!addingBot)}>
+            {t(addingBot ? "keepExistingBot" : "addDifferentBot")}
+          </button>
+          {addingBot && (
+            <>
+              <Field label={t("botToken")}>
+                <input
+                  type="password"
+                  autoComplete="off"
+                  value={token}
+                  onChange={(e) => setToken(e.target.value)}
+                />
+              </Field>
+              <button
+                disabled={!token || working}
+                onClick={async () => {
+                  setWorking(true);
+                  try {
+                    const r = await api(
+                      `/api/automations/${automation.id}/telegram`,
+                      "POST",
+                      { token },
+                    );
+                    setToken("");
+                    edit({ ...draft, telegram: r.connection });
+                    setBotUrl(r.botUrl);
+                    setBotReady(false);
+                    setBotStarted(false);
+                    await refresh();
+                  } catch (e) {
+                    setError(e);
+                  } finally {
+                    setWorking(false);
+                  }
+                }}
+              >
+                {t("connectBot")}
+              </button>
+            </>
+          )}
+          {botUrl && (
+            <>
+              <External href={botUrl}>{t("openBot")}</External>
+              <p role="status">
+                {botReady
+                  ? t("testSent")
+                  : botStarted
+                    ? t("botStarted")
+                    : t("waitingStart")}
+              </p>
+              <button
+                disabled={!botStarted || botReady || working}
+                onClick={async () => {
+                  setWorking(true);
+                  try {
+                    await api(
+                      `/api/automations/${automation.id}/telegram-test`,
+                      "POST",
+                      {},
+                    );
+                    setBotReady(true);
+                  } catch (e) {
+                    setError(e);
+                  } finally {
+                    setWorking(false);
+                  }
+                }}
+              >
+                {t("sendTest")}
+              </button>
+            </>
+          )}
+        </>
+      )}
+    </>
+  );
+  const screens = fresh ? 2 : 4,
+    screen = fresh ? (step ? 1 : 0) : step;
   return (
     <section className="wizard">
       {!automation.deployed && (
         <div className="wizard-progress">
           <span>
-            {t("step")} {step + 1} {t("of")} 4
+            {t("step")} {screen + 1} {t("of")} {screens}
           </span>
           <div>
-            {[0, 1, 2, 3].map((n) => (
-              <i key={n} className={n <= step ? "done" : ""} />
+            {Array.from({ length: screens }, (_, n) => (
+              <i key={n} className={n <= screen ? "done" : ""} />
             ))}
           </div>
         </div>
@@ -1561,9 +1773,13 @@ function Setup({
       <h1>
         {discovering
           ? t("findingSetup")
-          : t(
-              (["connect", "notifications", "logins", "review"] as const)[step],
-            )}
+          : fresh && step
+            ? "Connect Google and Pinterest"
+            : t(
+                (["connect", "notifications", "logins", "review"] as const)[
+                  step
+                ],
+              )}
       </h1>
       {error != null && <ErrorBox error={error} />}
       {draft.notifyTelegram && draft.telegram && botError != null && (
@@ -1612,6 +1828,7 @@ function Setup({
               </External>
             </li>
             <li>{t("keyGuide")}</li>
+            <li>{t("keyPaste")}</li>
           </ol>
           <Field label={t("pasteKey")}>
             <input
@@ -1656,136 +1873,129 @@ function Setup({
             </button>
           )}
         </form>
-      ) : step === 1 ? (
+      ) : fresh ? (
         <>
-          <Field label={t("email")}>
-            <input
-              type="email"
-              value={draft.emailTo}
-              onChange={(e) => edit({ ...draft, emailTo: e.target.value })}
-            />
-          </Field>
-          <label className="check-row">
-            <input
-              type="checkbox"
-              checked={draft.notifyEmail}
-              onChange={(e) =>
-                edit({ ...draft, notifyEmail: e.target.checked })
-              }
-            />
-            {t("gmail")}
-          </label>
-          <label className="check-row">
-            <input
-              type="checkbox"
-              checked={draft.notifyTelegram}
-              onChange={(e) =>
-                edit({ ...draft, notifyTelegram: e.target.checked })
-              }
-            />
-            {t("telegramOptional")}
-          </label>
-          {!draft.notifyEmail && !draft.notifyTelegram && (
-            <Notice>{t("needNotification")}</Notice>
+          {unlinked.length > 0 && (
+            <div className="notice">
+              <p>You already have a posting flow in Activepieces.</p>
+              {unlinked.map((f: any) => (
+                <button
+                  key={f.choice}
+                  disabled={working || busy}
+                  onClick={() => void openExisting("summary", f)}
+                >
+                  Use {f.name}
+                </button>
+              ))}
+              <p>Or keep going to make a new one.</p>
+            </div>
           )}
-          {draft.notifyTelegram && (
-            <>
-              {connections.some(
-                (c: Connection) =>
-                  c.service === "telegram" && c.status === "ACTIVE",
-              ) &&
-                !addingBot && (
-                  <>
-                    <ConnectionSelect
-                      service="telegram"
-                      value={draft.telegram}
-                      connections={connections}
-                      onChange={(telegram) => edit({ ...draft, telegram })}
-                    />
-                    <Notice>
-                      {t(
-                        reusedBot || botReady
-                          ? "existingBotReady"
-                          : "existingBotNeedsSetup",
-                      )}
-                    </Notice>
-                  </>
+          <ol className="short-steps">
+            <li>
+              <External href={connectionsUrl}>Open your connections</External>
+            </li>
+            <li>
+              Press New Connection, choose Google Sheets, sign in and save. Do
+              the same for Pinterest.
+            </li>
+            <li>Come back here. This page finds them by itself.</li>
+          </ol>
+          <div className="connection-list">
+            {["google", "pinterest", "gmail"].map((service) => (
+              <div className="connection-row" key={service}>
+                <span>
+                  {t(service as Message)}
+                  {service === "gmail" && (
+                    <small>Optional, for email alerts</small>
+                  )}
+                </span>
+                {service === "gmail" && has("gmail") && !mailReady ? (
+                  <span className="muted">
+                    Not the same Google account as Google Sheets
+                  </span>
+                ) : has(service) ? (
+                  <span className="positive">
+                    <Check size={16} />
+                    {t("connected")}
+                  </span>
+                ) : (
+                  <span className="muted">
+                    {service === "gmail" ? "Not connected" : "Waiting…"}
+                  </span>
                 )}
-              <button onClick={() => setAddingBot(!addingBot)}>
-                {t(addingBot ? "keepExistingBot" : "addDifferentBot")}
-              </button>
-              {addingBot && (
-                <>
-                  <Field label={t("botToken")}>
-                    <input
-                      type="password"
-                      autoComplete="off"
-                      value={token}
-                      onChange={(e) => setToken(e.target.value)}
-                    />
-                  </Field>
-                  <button
-                    disabled={!token || working}
-                    onClick={async () => {
-                      setWorking(true);
-                      try {
-                        const r = await api(
-                          `/api/automations/${automation.id}/telegram`,
-                          "POST",
-                          { token },
-                        );
-                        setToken("");
-                        edit({ ...draft, telegram: r.connection });
-                        setBotUrl(r.botUrl);
-                        setBotReady(false);
-                        setBotStarted(false);
-                        await refresh();
-                      } catch (e) {
-                        setError(e);
-                      } finally {
-                        setWorking(false);
-                      }
-                    }}
-                  >
-                    {t("connectBot")}
-                  </button>
-                </>
-              )}
-              {botUrl && (
-                <>
-                  <External href={botUrl}>{t("openBot")}</External>
-                  <p role="status">
-                    {botReady
-                      ? t("testSent")
-                      : botStarted
-                        ? t("botStarted")
-                        : t("waitingStart")}
-                  </p>
-                  <button
-                    disabled={!botStarted || botReady || working}
-                    onClick={async () => {
-                      setWorking(true);
-                      try {
-                        await api(
-                          `/api/automations/${automation.id}/telegram-test`,
-                          "POST",
-                          {},
-                        );
-                        setBotReady(true);
-                      } catch (e) {
-                        setError(e);
-                      } finally {
-                        setWorking(false);
-                      }
-                    }}
-                  >
-                    {t("sendTest")}
-                  </button>
-                </>
-              )}
+              </div>
+            ))}
+          </div>
+          {connections.filter(
+            (c: Connection) => c.service === "google" && c.status === "ACTIVE",
+          ).length > 1 && (
+            <ConnectionSelect
+              service="google"
+              value={draft.google}
+              connections={connections}
+              onChange={(google) => {
+                const c = connections.find((c: Connection) => c.id === google);
+                edit(
+                  detectedConfig(
+                    {
+                      ...draft,
+                      google,
+                      gmail: "",
+                      botEmail: c?.identity?.includes("@")
+                        ? c.identity
+                        : draft.botEmail,
+                    },
+                    connections,
+                  ),
+                );
+              }}
+            />
+          )}
+          {googleWithoutEmail && (
+            <Field label="Email of that Google account">
+              <input
+                type="email"
+                value={draft.botEmail}
+                onChange={(e) => edit({ ...draft, botEmail: e.target.value })}
+              />
+            </Field>
+          )}
+          {has("pinterest") && (
+            <>
+              <h2>Where do we post?</h2>
+              <PickAccounts
+                draft={draft}
+                edit={edit}
+                connections={connections}
+              />
+              <p className="inline-help">
+                Pins go out between 9:00 and 21:00 at different times each day.
+                You can change this later.
+              </p>
             </>
           )}
+          <details className="setup-alerts">
+            <summary>
+              Alerts <span className="muted">Optional</span>
+            </summary>
+            {alerts}
+          </details>
+          <button
+            className="primary big"
+            disabled={busy || working || !canStart || needsGoogleEmail}
+            onClick={() => void start()}
+          >
+            {busy ? t("loading") : t("deploy")}
+            <ArrowRight size={16} />
+          </button>
+          {missing.length > 0 && (
+            <p className="pin-form-total" role="status">
+              Still needed: {missing.join(", ")}
+            </p>
+          )}
         </>
+      ) : step === 1 ? (
+        alerts
       ) : step === 2 ? (
         <>
           <p>{t("loginsCopy")}</p>
@@ -2002,7 +2212,7 @@ function Setup({
               onClick={() =>
                 automation.deployed
                   ? navigate(`/automations/${automation.id}/summary`)
-                  : setStep(importing ? 0 : step - 1)
+                  : setStep(importing || fresh ? 0 : step - 1)
               }
             >
               {t("back")}
@@ -2020,13 +2230,12 @@ function Setup({
               {t("apply")}
             </button>
           )}
-          {!automation.deployed && step > 0 && step < 3 && (
+          {!automation.deployed && !fresh && step > 0 && step < 3 && (
             <button
               className="primary"
               disabled={
                 step === 1
-                  ? (!draft.notifyEmail && !draft.notifyTelegram) ||
-                    (draft.notifyTelegram && !botReady && !reusedBot)
+                  ? draft.notifyTelegram && !botReady && !reusedBot
                   : !ready
               }
               onClick={() => void next()}
@@ -2171,10 +2380,14 @@ function Accounts({
         ) : available.length ? (
           <>
             <p>{t("foundPinterest")}</p>
-            <Field label={t("select")}>
+            <Field label={t("pinterest")}>
               <select
                 value={chosen}
-                onChange={(e) => setChosen(e.target.value)}
+                onChange={(e) => {
+                  const c = available.find((c) => c.id === e.target.value);
+                  setChosen(e.target.value);
+                  if (c) setCategory(newPinterestAccount(c).category);
+                }}
               >
                 <option value="">{t("select")}</option>
                 {available.map((c) => (
@@ -2184,39 +2397,24 @@ function Accounts({
                 ))}
               </select>
             </Field>
-            <div className="form-grid">
-              <Field label={t("category")}>
-                <select
-                  value={category}
-                  onChange={(e) =>
-                    setCategory(e.target.value as Account["category"])
-                  }
-                >
-                  {(
-                    [
-                      "crochet",
-                      "food",
-                      "home",
-                      "printables",
-                      "diy",
-                      "other",
-                    ] as const
-                  ).map((c) => (
-                    <option key={c} value={c}>
-                      {t(c)}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-            </div>
-            <ScheduleControls
-              value={{ pinsPerDay: daily, schedule: creationSchedule }}
-              onChange={(next) => {
-                setDaily(next.pinsPerDay);
-                setCreationSchedule(next.schedule);
-              }}
-              disabled={addingNow || busy}
-            />
+            <CategorySelect value={category} onChange={setCategory} />
+            <details className="setup-alerts">
+              <summary>
+                Posts {daily} a day{" "}
+                {creationSchedule.mode === "varied"
+                  ? `between ${creationSchedule.start} and ${creationSchedule.end}`
+                  : "at exact times"}{" "}
+                <span className="muted">Change</span>
+              </summary>
+              <ScheduleControls
+                value={{ pinsPerDay: daily, schedule: creationSchedule }}
+                onChange={(next) => {
+                  setDaily(next.pinsPerDay);
+                  setCreationSchedule(next.schedule);
+                }}
+                disabled={addingNow || busy}
+              />
+            </details>
             <button
               className="primary"
               disabled={
@@ -2856,6 +3054,11 @@ function History({
     </section>
   );
 }
+const linkNames: [LinkKind, string][] = [
+  ["product", "One page"],
+  ["category", "A category"],
+  ["catalog", "Whole shop or site"],
+];
 function Pins({
   automation,
   draft,
@@ -2878,24 +3081,34 @@ function Pins({
   const [accountId, setAccountId] = useState(
       preset?.accountId || draft.accounts[0]?.id || "",
     ),
+    [links, setLinks] = useState(""),
+    [kinds, setKinds] = useState<Record<string, LinkKind>>({}),
+    [count, setCount] = useState<number | "">(10),
+    [detailed, setDetailed] = useState(false),
     [sources, setSources] = useState<any[]>([]),
     [notes, setNotes] = useState(""),
     [selected, setSelected] = useState<any>(null),
+    [copied, setCopied] = useState(false),
+    [blocked, setBlocked] = useState(false),
     [busy, setBusy] = useState(false),
-    [error, setError] = useState<unknown>(null),
-    [scanning, setScanning] = useState<string | null>(null);
+    [error, setError] = useState<unknown>(null);
   const variant = useRef(preset?.variant);
   const key = `automation-request:${automation.id}:${accountId}`;
   const [loadedKey, setLoadedKey] = useState("");
+  const withIds = (list: any[]) =>
+    list.map((s) => ({ ...s, id: crypto.randomUUID() }));
   useEffect(() => {
     let stored: any = null;
     try {
       stored = JSON.parse(localStorage.getItem(key) || "null");
     } catch {}
-    const initial =
-      preset?.input?.sources ||
-      preset?.sources ||
-      preset?.input?.lines?.map((line: any) => ({
+    // "Make similar" opens the batch that was picked, not the last draft.
+    const similar =
+      preset?.variant && preset.accountId === accountId ? preset.input : null;
+    const saved = similar || stored;
+    const list =
+      saved?.sources ||
+      saved?.lines?.map((line: any) => ({
         kind: line.kind === "free" ? "free" : "product",
         count: line.count,
         url: line.url || "",
@@ -2903,60 +3116,118 @@ function Pins({
         perProduct: 3,
         categoryCount: 0,
       }));
-    setSources(
-      stored?.sources ||
-        initial?.map((s: any) => ({ ...s, id: crypto.randomUUID() })) || [
-          {
-            id: crypto.randomUUID(),
-            kind: "free",
-            count: 5,
-            url: "",
-            products: [],
-            perProduct: 3,
-            categoryCount: 0,
-          },
-        ],
-    );
-    setNotes(
-      (preset?.variant ? undefined : stored?.notes) ||
-        preset?.input?.notes ||
-        "",
-    );
-    setBatchSchedule(
-      stored?.postingSchedule || preset?.input?.postingSchedule || null,
-    );
+    const simple =
+      saved && typeof saved.links === "string" && !saved.detailed
+        ? {
+            links: saved.links as string,
+            count: saved.count,
+            kinds: saved.kinds || {},
+          }
+        : (() => {
+            const found = linksFromSources(list);
+            return found && { ...found, links: found.links.join("\n") };
+          })();
+    setDetailed(Boolean(list?.length && !simple));
+    setSources(list?.length && !simple ? withIds(list) : []);
+    setLinks(simple?.links || "");
+    setCount(simple?.count || 10);
+    setKinds(simple?.kinds || {});
+    setNotes(saved?.notes || "");
+    setBatchSchedule(saved?.postingSchedule || null);
     setError(null);
     setSelected(null);
     setLoadedKey(key);
   }, [key]);
   useEffect(() => {
-    if (loadedKey === key && sources.length)
-      localStorage.setItem(
-        key,
-        JSON.stringify({ sources, notes, postingSchedule: batchSchedule }),
-      );
-  }, [key, sources, notes, batchSchedule, loadedKey]);
-  const change = (id: string, patch: any) =>
-    setSources((ss) => ss.map((s) => (s.id === id ? { ...s, ...patch } : s)));
-  const automatic = (s: any) =>
-    ["category", "catalog"].includes(s.kind) &&
-    (s.selection === "auto" ||
-      (!s.selection && s.kind === "catalog" && !s.products.length));
-  const total = sources.reduce(
-    (n, s) =>
-      n +
-      (s.kind === "free" || s.kind === "product" || automatic(s)
-        ? Number(s.count) + (automatic(s) ? Number(s.categoryCount) : 0)
-        : s.products.length * Number(s.perProduct) + Number(s.categoryCount)),
-    0,
-  );
+    if (loadedKey !== key) return;
+    localStorage.setItem(
+      key,
+      JSON.stringify({
+        links,
+        count,
+        kinds,
+        detailed,
+        ...(detailed ? { sources } : {}),
+        notes,
+        postingSchedule: batchSchedule,
+      }),
+    );
+  }, [
+    key,
+    links,
+    count,
+    kinds,
+    detailed,
+    sources,
+    notes,
+    batchSchedule,
+    loadedKey,
+  ]);
+  const list = splitLinks(links),
+    broken = list.filter((l) => !validLink(l)),
+    simple = sourcesFromLinks(list, Number(count), kinds),
+    request = detailed ? sources : simple,
+    total = sourceTotal(request);
   const chosen = draft.accounts.find((a) => a.id === accountId);
+  const perDay = batchSchedule?.pinsPerDay || chosen?.pinsPerDay || 1,
+    days = Math.ceil(total / perDay);
+  const outdated =
+    automation.deployed && automation.revision > automation.appliedRevision;
+  const waiting = !automation.sheetUrl;
+  const valid =
+    Number.isSafeInteger(total) &&
+    total > 0 &&
+    (detailed || (!broken.length && list.length <= maxLinks)) &&
+    (!batchSchedule ||
+      validSchedule(batchSchedule.schedule, batchSchedule.pinsPerDay));
+  const make = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await flush();
+      const r = await api(`/api/automations/${automation.id}/batches`, "POST", {
+        accountId,
+        variant: variant.current,
+        postingSchedule: batchSchedule,
+        notes,
+        sources: request.map(requestSource),
+      });
+      if (r.needsScheduleUpdate && !(await activateBatchSchedule()))
+        throw new Error(
+          "Your request is saved, but its posting times are not. Press the button again.",
+        );
+      setCopied(false);
+      setBlocked(false);
+      setSelected(r.batch);
+    } catch (e) {
+      setError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(selected.prompt);
+    } catch {
+      setBlocked(true);
+      return;
+    }
+    setBlocked(false);
+    setCopied(true);
+    notify("Prompt copied. Now paste it in Codex.");
+    // This only counts copies. The member already has the prompt.
+    await api(
+      `/api/automations/${automation.id}/batches/${selected.id}/copy`,
+      "POST",
+      {},
+    ).catch(() => {});
+  };
   return (
     <section className="content-workspace">
       <div className="section-heading">
         <div>
-          <h2>Make your next batch</h2>
-          <p>Mix sources. Choose amounts. Keep your style.</p>
+          <h2>Make pins</h2>
+          <p>Choose how many, copy the prompt, paste it in Codex.</p>
         </div>
       </div>
       {!draft.accounts.length ? (
@@ -2971,352 +3242,192 @@ function Pins({
       ) : (
         <>
           {error != null && <ErrorBox error={error} />}
-          <Field label="Pinterest account">
-            <select
-              value={accountId}
-              onChange={(e) => {
-                setAccountId(e.target.value);
-              }}
-            >
-              {draft.accounts.map((a) => (
-                <option key={a.id} value={a.id}>
-                  @{a.username}
-                </option>
-              ))}
-            </select>
-          </Field>
-          {chosen && (
-            <BatchSchedulePicker
-              account={chosen}
-              value={batchSchedule}
-              onChange={setBatchSchedule}
-              timeZone={draft.timeZone}
-              disabled={busy || applying}
-            />
+          {waiting && (
+            <Notice>
+              {automation.deployed
+                ? "Your Google Sheet is being made. This takes about 5 minutes, then this page opens by itself."
+                : "Finish setup first, then make your pins here."}
+            </Notice>
           )}
-          <div className="source-stack">
-            {sources.map((s, index) => (
-              <article className="panel source-row" key={s.id}>
-                <div className="section-heading">
-                  <span className="eyebrow">Source {index + 1}</span>
-                  <button
-                    aria-label={`Remove source ${index + 1}`}
-                    onClick={() =>
-                      setSources((ss) => ss.filter((x) => x.id !== s.id))
-                    }
-                  >
-                    <X size={16} />
-                  </button>
-                </div>
-                <div className="form-grid">
-                  <Field label="Make pins for">
-                    <select
-                      value={s.kind}
-                      onChange={(e) =>
-                        change(s.id, {
-                          kind: e.target.value,
-                          products: [],
-                          discovered: [],
-                          notice: "",
-                        })
-                      }
-                    >
-                      <option value="free">Without links</option>
-                      <option value="product">One product</option>
-                      <option value="category">A category</option>
-                      <option value="catalog">My website or store</option>
-                    </select>
-                  </Field>
-                  {(["free", "product"].includes(s.kind) || automatic(s)) && (
-                    <Field label="Number of pins">
-                      <input
-                        type="number"
-                        min="1"
-                        step="1"
-                        value={s.count}
-                        onChange={(e) =>
-                          change(s.id, {
-                            count:
-                              e.target.value === ""
-                                ? ""
-                                : Number(e.target.value),
-                          })
-                        }
-                      />
-                    </Field>
-                  )}
-                </div>
-                {s.kind !== "free" && (
-                  <Field
-                    label={
-                      s.kind === "product"
-                        ? "Exact product link"
-                        : s.kind === "category"
-                          ? "Category link"
-                          : "Website or store link"
-                    }
-                  >
-                    <input
-                      type="url"
-                      placeholder="https://"
-                      value={s.url}
-                      maxLength={2048}
-                      onChange={(e) =>
-                        change(s.id, {
-                          url: e.target.value,
-                          products: [],
-                          discovered: [],
-                          notice: "",
-                          scanUnavailable: false,
-                        })
-                      }
-                    />
-                  </Field>
-                )}
-                {["category", "catalog"].includes(s.kind) && (
-                  <>
-                    <Field label="Product selection">
-                      <select
-                        value={automatic(s) ? "auto" : "manual"}
-                        onChange={(e) => {
-                          setError(null);
-                          change(s.id, { selection: e.target.value });
-                        }}
-                      >
-                        <option value="auto">Choose products for me</option>
-                        <option value="manual">I will choose products</option>
-                      </select>
-                    </Field>
-                    {automatic(s) ? (
-                      <>
-                        <p className="inline-help">
-                          Research the catalog and choose relevant newer
-                          products and proven favorites. Each pin links to its
-                          own product.
-                        </p>
-                        <Field
-                          label={
-                            s.kind === "category"
-                              ? "Extra category overview pins"
-                              : "Extra store overview pins"
-                          }
-                        >
-                          <input
-                            type="number"
-                            min="0"
-                            step="1"
-                            value={s.categoryCount}
+          <div className="panel pin-form">
+            {draft.accounts.length > 1 ? (
+              <Field label="Pinterest account">
+                <select
+                  value={accountId}
+                  onChange={(e) => {
+                    variant.current = undefined;
+                    setAccountId(e.target.value);
+                  }}
+                >
+                  {draft.accounts.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      @{a.username}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            ) : (
+              <p className="pin-form-account">
+                <span className="pinterest-mark">P</span>
+                <bdi>@{chosen?.username}</bdi>
+              </p>
+            )}
+            {!detailed && (
+              <>
+                <Field label="Links (optional)">
+                  <textarea
+                    rows={3}
+                    value={links}
+                    placeholder="https://"
+                    autoCapitalize="off"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    onChange={(e) => setLinks(e.target.value)}
+                  />
+                </Field>
+                <p className="inline-help">
+                  Paste a pattern, a recipe, a product, a category or your whole
+                  shop. One link per line. Leave it empty for pins without
+                  links.
+                </p>
+                {list.length > 0 && (
+                  <ul className="link-list">
+                    {list.slice(0, maxLinks).map((link, i) =>
+                      broken.includes(link) ? (
+                        <li key={link}>
+                          <span className="image-error">
+                            {link} is not a full link
+                          </span>
+                        </li>
+                      ) : (
+                        <li key={link}>
+                          <span>{link.replace(/^https:\/\/(www\.)?/, "")}</span>
+                          <select
+                            aria-label={`What ${link} shows`}
+                            value={kinds[link] || linkKind(link)}
                             onChange={(e) =>
-                              change(s.id, {
-                                categoryCount:
-                                  e.target.value === ""
-                                    ? ""
-                                    : Number(e.target.value),
+                              setKinds({
+                                ...kinds,
+                                [link]: e.target.value as LinkKind,
                               })
                             }
-                          />
-                        </Field>
-                      </>
-                    ) : (
-                      <>
-                        <div className="button-row">
-                          <button
-                            disabled={scanning !== null || !s.url}
-                            onClick={async () => {
-                              setScanning(s.id);
-                              setError(null);
-                              try {
-                                const r = await api(
-                                  `/api/automations/${automation.id}/catalog`,
-                                  "POST",
-                                  { url: s.url, kind: s.kind },
-                                );
-                                change(s.id, {
-                                  discovered: r.products,
-                                  notice: r.notice,
-                                  scanUnavailable: false,
-                                });
-                              } catch (e) {
-                                if (
-                                  s.kind === "catalog" &&
-                                  e instanceof ApiError &&
-                                  [
-                                    "shop_access",
-                                    "source_unavailable",
-                                    "catalog_empty",
-                                  ].includes(e.code)
-                                )
-                                  change(s.id, {
-                                    notice:
-                                      "This store could not be scanned here. Use automatic research, or add individual product links below.",
-                                    scanUnavailable: true,
-                                  });
-                                else setError(e);
-                              } finally {
-                                setScanning(null);
-                              }
-                            }}
                           >
-                            {scanning === s.id
-                              ? "Finding links…"
-                              : "Find product links"}
-                          </button>
-                          <span className="muted">
-                            {s.products.length} selected
-                          </span>
-                        </div>
-                        {s.notice && <p className="inline-help">{s.notice}</p>}
-                        {s.scanUnavailable && (
-                          <button
-                            onClick={() => {
-                              setError(null);
-                              change(s.id, {
-                                selection: "auto",
-                                scanUnavailable: false,
-                              });
-                            }}
-                          >
-                            Use automatic research
-                          </button>
-                        )}
-                        {s.discovered?.length > 0 && (
-                          <div className="product-choices">
-                            {s.discovered.map((p: any) => (
-                              <label className="check-row" key={p.url}>
-                                <input
-                                  type="checkbox"
-                                  checked={s.products.some(
-                                    (x: any) => x.url === p.url,
-                                  )}
-                                  onChange={(e) =>
-                                    change(s.id, {
-                                      products: e.target.checked
-                                        ? [...s.products, p]
-                                        : s.products.filter(
-                                            (x: any) => x.url !== p.url,
-                                          ),
-                                    })
-                                  }
-                                />
-                                <span>
-                                  {p.title}
-                                  <small>{p.url}</small>
-                                </span>
-                              </label>
+                            {linkNames.map(([value, label]) => (
+                              <option key={value} value={value}>
+                                {label}
+                              </option>
                             ))}
-                          </div>
-                        )}
-                        <Field label="Product links (one per line)">
-                          <textarea
-                            rows={3}
-                            placeholder="Add missing product links here"
-                            value={s.manual || ""}
-                            onChange={(e) => {
-                              const manual = e.target.value;
-                              const oldManual = (s.manual || "")
-                                .split(/\n/)
-                                .map((x: string) => x.trim());
-                              const kept = s.products.filter(
-                                (p: any) => !oldManual.includes(p.url),
-                              );
-                              const urls = [
-                                ...new Set(
-                                  manual
-                                    .split(/\n/)
-                                    .map((x) => x.trim())
-                                    .filter(Boolean),
-                                ),
-                              ];
-                              change(s.id, {
-                                manual,
-                                products: [
-                                  ...kept,
-                                  ...urls
-                                    .filter(
-                                      (url) =>
-                                        !kept.some((p: any) => p.url === url),
-                                    )
-                                    .map((url) => ({ url, title: "" })),
-                                ],
-                              });
-                            }}
-                          />
-                        </Field>
-                        <div className="form-grid">
-                          <Field label="Pins for each selected product">
-                            <input
-                              type="number"
-                              min="1"
-                              step="1"
-                              value={s.perProduct}
-                              onChange={(e) =>
-                                change(s.id, {
-                                  perProduct:
-                                    e.target.value === ""
-                                      ? ""
-                                      : Number(e.target.value),
-                                })
-                              }
-                            />
-                          </Field>
-                          <Field
-                            label={
-                              s.kind === "category"
-                                ? "Pins for the whole category"
-                                : "Pins for the store overview"
-                            }
-                          >
-                            <input
-                              type="number"
-                              min="0"
-                              step="1"
-                              value={s.categoryCount}
-                              onChange={(e) =>
-                                change(s.id, {
-                                  categoryCount:
-                                    e.target.value === ""
-                                      ? ""
-                                      : Number(e.target.value),
-                                })
-                              }
-                            />
-                          </Field>
-                        </div>
-                        <p className="inline-help">
-                          Product pins link to each product. Overview pins link
-                          to this {s.kind === "category" ? "category" : "store"}
-                          .
-                        </p>
-                      </>
+                          </select>
+                          <small>
+                            {simple[i]?.count || 0}{" "}
+                            {simple[i]?.count === 1 ? "pin" : "pins"}
+                          </small>
+                        </li>
+                      ),
                     )}
-                  </>
+                  </ul>
                 )}
-              </article>
-            ))}
+                {list.length > maxLinks && (
+                  <p className="image-error" role="alert">
+                    Use up to {maxLinks} links at a time.
+                  </p>
+                )}
+                <div className="field">
+                  <span id="pin-count">How many pins?</span>
+                  <div className="amount-row" aria-labelledby="pin-count">
+                    {[5, 10, 20, 30].map((n) => (
+                      <button
+                        type="button"
+                        key={n}
+                        aria-pressed={count === n}
+                        onClick={() => setCount(n)}
+                      >
+                        {n}
+                      </button>
+                    ))}
+                    <input
+                      aria-label="Number of pins"
+                      type="number"
+                      inputMode="numeric"
+                      min="1"
+                      step="1"
+                      value={count}
+                      onChange={(e) =>
+                        setCount(
+                          e.target.value === "" ? "" : Number(e.target.value),
+                        )
+                      }
+                    />
+                  </div>
+                </div>
+              </>
+            )}
+            {detailed && (
+              <div className="detailed-sources">
+                <SourceEditor
+                  automationId={automation.id}
+                  sources={sources}
+                  setSources={setSources}
+                  setError={setError}
+                />
+                <button
+                  className="link-button"
+                  onClick={() => {
+                    setLinks(
+                      [
+                        ...new Set(sources.map((s) => s.url).filter(Boolean)),
+                      ].join("\n"),
+                    );
+                    setCount(
+                      total > 0 && Number.isSafeInteger(total) ? total : 10,
+                    );
+                    setKinds(
+                      Object.fromEntries(
+                        sources
+                          .filter((s) => s.url)
+                          .map((s) => [s.url, s.kind]),
+                      ),
+                    );
+                    setDetailed(false);
+                  }}
+                >
+                  Back to the simple form
+                </button>
+              </div>
+            )}
+            {outdated ? (
+              <button
+                className="primary big"
+                disabled={busy || applying}
+                onClick={() => void activateBatchSchedule()}
+              >
+                {applying
+                  ? "Updating your automation…"
+                  : "Update your automation first"}
+              </button>
+            ) : (
+              <button
+                className="primary big"
+                disabled={busy || applying || waiting || !valid}
+                onClick={() => void make()}
+              >
+                {busy
+                  ? "Preparing…"
+                  : applying
+                    ? "Updating your automation…"
+                    : "Get my prompt"}
+                <ArrowRight size={16} />
+              </button>
+            )}
+            <p className="pin-form-total">
+              {total > 0 && Number.isSafeInteger(total)
+                ? `${total.toLocaleString()} ${total === 1 ? "pin" : "pins"}, about ${days} ${days === 1 ? "day" : "days"} of posts at ${perDay} a day`
+                : "Choose how many pins you want"}
+            </p>
           </div>
-          <button
-            onClick={() =>
-              setSources((ss) => [
-                ...ss,
-                {
-                  id: crypto.randomUUID(),
-                  kind: "product",
-                  count: 5,
-                  url: "",
-                  products: [],
-                  perProduct: 3,
-                  categoryCount: 0,
-                },
-              ])
-            }
-          >
-            <Plus size={16} />
-            Add another source
-          </button>
           <details className="panel creative-options">
             <summary>
-              Style and extra instructions{" "}
-              <span className="muted">Optional</span>
+              More options <span className="muted">Optional</span>
             </summary>
             <Field label="Anything to focus on?">
               <textarea
@@ -3333,94 +3444,30 @@ function Pins({
               flush={flush}
               t={t}
             />
-          </details>
-          <div className="request-footer">
-            <div>
-              <strong>
-                {Number.isSafeInteger(total) && total > 0
-                  ? total.toLocaleString()
-                  : "—"}{" "}
-                pins
-              </strong>
-              <small>
-                Creation amount · separate from{" "}
-                {batchSchedule?.pinsPerDay || chosen?.pinsPerDay} daily posts
-              </small>
-            </div>
-            <button
-              className="primary"
-              disabled={
-                busy ||
-                (Boolean(batchSchedule) &&
-                  !validSchedule(
-                    batchSchedule!.schedule,
-                    batchSchedule!.pinsPerDay,
-                  )) ||
-                applying ||
-                !sources.length ||
-                !Number.isSafeInteger(total) ||
-                total < 1
-              }
-              onClick={async () => {
-                setBusy(true);
-                setError(null);
-                try {
-                  await flush();
-                  const r = await api(
-                    `/api/automations/${automation.id}/batches`,
-                    "POST",
-                    {
-                      accountId,
-                      variant: variant.current,
-                      postingSchedule: batchSchedule,
-                      notes,
-                      sources: sources.map(
-                        ({
-                          id,
-                          manual,
-                          discovered,
-                          notice,
-                          scanUnavailable,
-                          ...s
-                        }) =>
-                          automatic(s)
-                            ? {
-                                ...s,
-                                selection: "auto",
-                                products: [],
-                                perProduct: 3,
-                              }
-                            : s,
-                      ),
-                    },
+            {chosen && (
+              <BatchSchedulePicker
+                account={chosen}
+                value={batchSchedule}
+                onChange={setBatchSchedule}
+                timeZone={draft.timeZone}
+                disabled={busy || applying}
+              />
+            )}
+            {!detailed && (
+              <button
+                onClick={() => {
+                  setSources(
+                    withIds(simple.length ? simple : sourcesFromLinks([], 10)),
                   );
-                  if (r.needsScheduleUpdate && !(await activateBatchSchedule()))
-                    throw new Error(
-                      "Batch saved. Its schedule update needs a retry before posting.",
-                    );
-                  setSelected(r.batch);
-                } catch (e) {
-                  setError(e);
-                } finally {
-                  setBusy(false);
-                }
-              }}
-            >
-              {busy
-                ? "Preparing…"
-                : applying
-                  ? "Updating schedule…"
-                  : "Review request"}
-              <ArrowRight size={16} />
-            </button>
-          </div>
-          {!automation.sheetUrl && (
-            <p className="inline-help">
-              Finish setup to connect this request to its Google Sheet.
-            </p>
-          )}
+                  setDetailed(true);
+                }}
+              >
+                Choose products and amounts one by one
+              </button>
+            )}
+          </details>
           <Modal
-            title="Your content request"
+            title="Your prompt is ready"
             open={Boolean(selected)}
             onOpenChange={(open) => !open && setSelected(null)}
           >
@@ -3429,80 +3476,69 @@ function Pins({
                 <p>
                   {selected.total.toLocaleString()}{" "}
                   {selected.total === 1 ? "pin" : "pins"} for @
-                  {selected.username}. Copy the prompt, paste it in Codex and
-                  send it. Codex makes the pins and saves them in your Sheet.
-                  They show in your Queue and post at your posting times.
+                  {selected.username}
                 </p>
-                {selected.selectionPending && (
-                  <p>
-                    Product selection happens during research. The final product
-                    links and mixed order are checked before creating pins.
-                  </p>
-                )}
-                <div className="destination-review">
-                  {selected.input.destinations?.map((d: any, i: number) => (
-                    <div className="review-row" key={i}>
-                      <strong>
-                        {d.count} pins ·{" "}
-                        {d.title ||
-                          (
-                            {
-                              "no link": "Without links",
-                              "exact product": "Product",
-                              "category product": "Product",
-                              "category overview": "Category overview",
-                              "store overview": "Store overview",
-                            } as Record<string, string>
-                          )[d.kind] ||
-                          "Products"}
-                      </strong>
-                      <span>{d.url || "No destination link"}</span>
-                    </div>
-                  ))}
-                </div>
-                {selected.postingOrder?.length > 0 && (
-                  <>
-                    <p>Planned order: one pin per product, then repeat.</p>
-                    <details>
-                      <summary>
-                        See the first {selected.postingOrder.length} posting
-                        slots
-                      </summary>
-                      <ol>
-                        {selected.postingOrder.map((pin: any) => (
-                          <li key={pin.sequence}>
-                            {pin.title} · variation {pin.productPin}
-                          </li>
-                        ))}
-                      </ol>
-                    </details>
-                  </>
-                )}
+                <ol className="prompt-steps">
+                  <li>
+                    <button
+                      className="primary copy-prompt"
+                      onClick={() => void copy()}
+                    >
+                      {copied ? <Check size={16} /> : null}
+                      {copied ? "Copied. Copy again" : "Copy prompt"}
+                    </button>
+                    {blocked && (
+                      <p role="alert">
+                        Your browser blocked the copy. Tap the text below,
+                        select all and copy it.
+                      </p>
+                    )}
+                  </li>
+                  <li>Paste it in Codex and send it.</li>
+                  <li>
+                    That is all. The pins show in your{" "}
+                    <Link to={`/automations/${automation.id}/summary`}>
+                      Queue
+                    </Link>{" "}
+                    and post by themselves.
+                  </li>
+                </ol>
                 <PackageDownload batch={selected} />
                 <details>
-                  <summary>Read the prompt</summary>
-                  <pre className="prompt-preview">{selected.prompt}</pre>
+                  <summary>See what it makes</summary>
+                  <div className="destination-review">
+                    {selected.input.destinations?.map((d: any, i: number) => (
+                      <div className="review-row" key={i}>
+                        <strong>
+                          {d.count} {d.count === 1 ? "pin" : "pins"} ·{" "}
+                          {d.title ||
+                            (
+                              {
+                                "no link": "Without links",
+                                "exact product": "One page",
+                                "category product": "One page",
+                                "category overview": "Category overview",
+                                "store overview": "Shop overview",
+                              } as Record<string, string>
+                            )[d.kind] ||
+                            "Products"}
+                        </strong>
+                        <span>{d.url || "No link"}</span>
+                      </div>
+                    ))}
+                  </div>
                 </details>
-                <button
-                  className="primary copy-prompt"
-                  onClick={async () => {
-                    try {
-                      await navigator.clipboard.writeText(selected.prompt);
-                      await api(
-                        `/api/automations/${automation.id}/batches/${selected.id}/copy`,
-                        "POST",
-                        {},
-                      );
-                      notify(
-                        "Prompt copied. Paste it in Codex and send it. The pins show in your Queue when they are Ready.",
-                      );
-                    } catch (e) {
-                      setError(e);
-                    }
-                  }}
-                >
-                  Copy prompt
-                </button>
+                <details open={blocked || undefined}>
+                  <summary>Read the prompt</summary>
+                  <textarea
+                    className="prompt-preview"
+                    aria-label="Your prompt"
+                    readOnly
+                    rows={12}
+                    value={selected.prompt}
+                    onFocus={(e) => e.currentTarget.select()}
+                  />
+                </details>
               </>
             )}
           </Modal>

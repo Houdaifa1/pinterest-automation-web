@@ -539,4 +539,17 @@ The live owner queue is reconnected on its original flow and Sheet. The owner's 
 - Prompt revision 2026-12-24.1: numbered steps, exact tab, folder, file and column names, own guides for crochet, food, home, printables, DIY and other topics, and a private link that tells the website the pins are Ready. Older saved requests get the same prompt.
 - Migration 0013 adds `automations.seed_at` and `schedule_jobs.attempts`. It only adds columns.
 - Proof: 133 runtime, 12 flow and 41 engine checks and the production build pass. Locally, the real website and the real imported flow code ran against stand-in Google, Pinterest and Activepieces services: setup, one crochet and one recipe pin from prompt to posted, the 30 day failure with and without a newer run, an open draft and missing credits. Queue and home were checked at 1200 and 375 px.
-- Not done yet: release, a real crochet pin and a real recipe pin on the owner's accounts, and pictures made from the new prompt.
+- Released b35600a through GitHub run 51630567407 (tests and deploy passed, migration 0013 applied). Live checks: health 200, private access 401, local sign in 404.
+- Live proof: a member's scheduled post at 17:06 UTC was published at 17:06:58. On the owner's stunningcrochet account the Sheet was read in 20 seconds and one pin was posted 36 seconds after the press: https://www.pinterest.com/pin/1134414593684274940/. The queue went from 37 to 36 ready by itself.
+- Not done yet: a real recipe pin (no food account on the owner's automation) and pictures made from the new prompt.
+
+## 24 December 2026: setup and making pins made simple
+
+- Owner request: making pins and creating an account must be very easy.
+- Setup is 2 screens instead of 4: connect Activepieces, then Google and Pinterest with one Start button. The page looks for new logins every 6 seconds, ticks the only Pinterest account it finds and guesses the topic from its name. It lists what is still missing. An existing Activepieces flow is offered with one press.
+- Gmail is optional. The website shows every problem itself, so a missing or different Gmail turns email alerts off and never blocks Start.
+- Make pins is one box for links, one amount and one button. Links can be a page, a category or a whole shop; the pins are shared fairly. The older editor for exact products and amounts is under More options. The prompt window shows 3 steps, and opens the text when a browser blocks copying.
+- Fixed: asking for the same thing again gave back the finished batch, so Codex made nothing new. A finished batch, or one older than a day, now gives a fresh one.
+- Fixed: Make similar opened the last draft instead of the chosen batch. A Start that failed marked a new setup as stopped. Errors could appear far above the button. A wrong key told new members to open Settings.
+- Proof: runtime, flow and engine checks and the production build pass. A new member was followed locally at 390 px and 1280 px with stand-in services: wrong key, right key, logins found, Start without Gmail, first pins, prompt, two pins from Codex to Ready in 1.7 seconds, one posted in 3.3 seconds, a second account and an existing flow.
+- Not done yet: release of this part, and a real new member going through it with real Activepieces logins.

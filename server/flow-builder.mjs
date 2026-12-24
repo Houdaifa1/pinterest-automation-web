@@ -32,6 +32,8 @@ export function buildWebsiteFlow(
       })),
     };
   const errors = validate(state);
+  // The website shows every problem itself, so alerts are optional here.
+  delete errors.channels;
   const externalIds = [
     state.google,
     ...(state.notifyEmail !== false ? [state.gmail] : []),

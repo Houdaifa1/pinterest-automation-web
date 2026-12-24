@@ -51,6 +51,7 @@ interface Batch {
   created_at: number;
   capability_hash: string | null;
   capability_expires: number | null;
+  sent_at: number | null;
 }
 function account(a: Automation, accountId: string) {
   const config = JSON.parse(a.config);
@@ -402,7 +403,7 @@ content.post("/:id/batches", async (c) => {
     sheetUrl: a.sheet_url,
     styleVersion: await hash(canonical(media.results)),
   };
-  const fingerprint = await hash(
+  const request = await hash(
     canonical({
       variant: input.variant,
       account: selected,
@@ -413,11 +414,17 @@ content.post("/:id/batches", async (c) => {
       references: media.results,
     }),
   );
-  let batch = await c.env.DB.prepare(
-    "SELECT * FROM batches WHERE user_id=? AND automation_id=? AND fingerprint=?",
+  // The same request again: give back an unfinished one, but start fresh when the
+  // last one is done. Its Pin IDs are used, so Codex would make nothing new.
+  const last = await c.env.DB.prepare(
+    "SELECT * FROM batches WHERE user_id=? AND automation_id=? AND account_id=? AND (fingerprint=? OR json_extract(snapshot,'$.request')=?) ORDER BY created_at DESC,rowid DESC LIMIT 1",
   )
-    .bind(userId, a.id, fingerprint)
+    .bind(userId, a.id, input.accountId, request, request)
     .first<Batch>();
+  const done =
+    last && (last.sent_at !== null || last.created_at < now() - 86400);
+  const fingerprint = done ? await hash(request + ":" + last.id) : request;
+  let batch = done ? null : last;
   if (!batch) {
     const batchId = id();
     await c.env.DB.prepare(
@@ -430,7 +437,7 @@ content.post("/:id/batches", async (c) => {
         a.id,
         input.accountId,
         fingerprint,
-        JSON.stringify({ ...snapshot, createdAt: now() }),
+        JSON.stringify({ ...snapshot, request, createdAt: now() }),
         JSON.stringify(media.results.map((m) => m.id)),
         "",
         "total" in batchInput

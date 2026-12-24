@@ -13,6 +13,13 @@ import {
 } from "../shared/queue-plan";
 import { plainReason } from "../shared/posting-health";
 import type { Automation, Config } from "./types";
+// The Sheet saves local times as text, such as 2026-12-24 17:09.
+function wallTime(text: string) {
+  const at = /^\d{4}-\d\d-\d\d \d\d:\d\d/.test(text)
+    ? Date.parse(text.slice(0, 16).replace(" ", "T") + "Z")
+    : NaN;
+  return Number.isNaN(at) ? text : slotTime(at / 1000, "UTC");
+}
 function daysReady(ready: number, perDay: number) {
   const days = Math.floor(ready / perDay);
   if (!ready) return "No pins ready";
@@ -270,6 +277,20 @@ export function Queue({
       setWorking(false);
     }
   };
+  if (automation.status === "starting" && !automation.sheetUrl)
+    return (
+      <div className="empty" role="status">
+        <h2>Setting up</h2>
+        <p>
+          We are making your Google Sheet and testing your connections. This
+          takes about 5 minutes, sometimes 15. You can close this page.
+        </p>
+        <p>
+          Do not change the new flow in Activepieces until it is done. Then you
+          make your first pins here.
+        </p>
+      </div>
+    );
   return (
     <section className="queue-workspace">
       <div className="queue-top">
@@ -281,11 +302,11 @@ export function Queue({
           className="button primary"
           to={`/automations/${automation.id}/pins`}
         >
-          New pins
+          Make pins
           <ArrowRight size={16} />
         </Link>
       </div>
-      {automation.status === "draft" ? (
+      {!automation.deployed ? (
         <div className="empty">
           <h3>Connect your first account</h3>
           <p>Finish setup to see its queue and posting plan.</p>
@@ -570,12 +591,14 @@ export function Queue({
                           ? "No pins ready"
                           : "No pins in this view"}
                       </h3>
-                      <Link
-                        className="button"
-                        to={`/automations/${automation.id}/pins`}
-                      >
-                        Create a content request
-                      </Link>
+                      {filter === "Ready" && (
+                        <Link
+                          className="button primary"
+                          to={`/automations/${automation.id}/pins`}
+                        >
+                          {total ? "Make pins" : "Make your first pins"}
+                        </Link>
+                      )}
                     </div>
                   ) : (
                     <div className="queue-pins">
@@ -594,7 +617,9 @@ export function Queue({
                               {planned.has(p.id)
                                 ? `Planned ${slotTime(planned.get(p.id).planned_at, config.timeZone)}`
                                 : p.status === "Done"
-                                  ? `Posted ${p.postedAt || "· time unavailable"}`
+                                  ? p.postedAt
+                                    ? `Posted ${wallTime(p.postedAt)}`
+                                    : "Posted"
                                   : p.publishAfter
                                     ? `Not before ${p.publishAfter}`
                                     : p.status === "Ready"
@@ -769,8 +794,9 @@ export function Queue({
                     </button>
                   </div>
                   <p className="inline-help">
-                    {day === today ? "Today" : day} · {daySlots.length} slots ·
-                    up to {allowance} pins
+                    {day === today ? "Today" : day} · {daySlots.length}{" "}
+                    {daySlots.length === 1 ? "slot" : "slots"} · up to{" "}
+                    {allowance} pins
                   </p>
                   {data.day !== day ? (
                     <p role="status">Loading day…</p>

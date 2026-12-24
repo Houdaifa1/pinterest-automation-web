@@ -171,7 +171,7 @@ async function resolveConfig(
   } catch {
     throw new PublicError(
       "setup_incomplete",
-      "Choose at least one notification channel and finish your account settings before starting.",
+      "Something in your setup is not finished. Check your Google and Pinterest logins and your posting times, then try again.",
       409,
     );
   }
@@ -457,7 +457,8 @@ export async function deploy(env: Env, userId: string, raw: Automation) {
   } catch (error) {
     if (!untouched)
       await env.DB.prepare(
-        "UPDATE automations SET status='problem',error_code=? WHERE id=?",
+        // Without a flow nothing has started, so the member stays in setup.
+        "UPDATE automations SET status=CASE WHEN flow_id IS NULL THEN 'draft' ELSE 'problem' END,error_code=CASE WHEN flow_id IS NULL THEN NULL ELSE ? END WHERE id=?",
       )
         .bind(error instanceof PublicError ? error.code : "deployment", a.id)
         .run();

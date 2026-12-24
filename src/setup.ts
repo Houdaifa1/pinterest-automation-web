@@ -30,6 +30,19 @@ export function detectedConfig(
     next.telegram = bots[0].id;
   return next;
 }
+const guesses: [Account["category"], RegExp][] = [
+  ["crochet", /crochet|knit|yarn|amigurumi/i],
+  [
+    "food",
+    /recipe|food|cook|kitchen|bak(e|ing|ery)|meal|dinner|dessert|eats|tasty|yummy/i,
+  ],
+  ["printables", /printable|planner|worksheet|template/i],
+  ["diy", /diy|craft|handmade|sewing|quilt/i],
+  ["home", /home|decor|interior|garden/i],
+];
+export function guessCategory(username: string): Account["category"] {
+  return guesses.find(([, words]) => words.test(username))?.[0] || "other";
+}
 export function newPinterestAccount(connection: Connection): Account {
   const username = connection.identity.replace(/^@/, "");
   return {
@@ -39,7 +52,7 @@ export function newPinterestAccount(connection: Connection): Account {
     connection: connection.id,
     niche: "",
     general: true,
-    category: /crochet|knit/i.test(username) ? "crochet" : "other",
+    category: guessCategory(username),
     source: "niche",
     website: "",
     pinsPerProduct: 3,
@@ -56,6 +69,29 @@ export function newPinterestAccount(connection: Connection): Account {
     on: true,
   };
 }
+// Email alerts are a bonus. A missing or different Gmail never blocks posting.
+export function emailReady(config: Config, connections: Connection[]) {
+  const find = (id: string, service: string) =>
+    connections.find(
+      (c) => c.id === id && c.service === service && c.status === "ACTIVE",
+    );
+  const google = find(config.google, "google"),
+    gmail = find(config.gmail, "gmail");
+  return Boolean(
+    gmail &&
+    config.emailTo &&
+    (!google?.identity ||
+      !gmail.identity ||
+      google.identity.toLowerCase() === gmail.identity.toLowerCase()),
+  );
+}
+export const withoutMissingEmail = (
+  config: Config,
+  connections: Connection[],
+): Config =>
+  config.notifyEmail && !emailReady(config, connections)
+    ? { ...config, notifyEmail: false }
+    : config;
 export function connectionsReady(
   config: Config,
   connections: Connection[],
@@ -65,17 +101,9 @@ export function connectionsReady(
     connections.some(
       (c) => c.id === id && c.service === service && c.status === "ACTIVE",
     );
-  const google = connections.find((c) => c.id === config.google),
-    gmail = connections.find((c) => c.id === config.gmail);
   return Boolean(
-    (config.notifyEmail || config.notifyTelegram) &&
     active(config.google, "google") &&
-    (!config.notifyEmail ||
-      (active(config.gmail, "gmail") &&
-        config.emailTo &&
-        (!google?.identity ||
-          !gmail?.identity ||
-          google.identity.toLowerCase() === gmail.identity.toLowerCase()))) &&
+    (!config.notifyEmail || emailReady(config, connections)) &&
     (!config.notifyTelegram ||
       (active(config.telegram, "telegram") && botReady)) &&
     config.accounts.length &&

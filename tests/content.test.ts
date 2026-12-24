@@ -296,6 +296,37 @@ it("restores a saved picture style without changing an earlier batch snapshot", 
   ).json()) as any;
   expect(similar.batch.id).not.toBe(batch.id);
 });
+it("makes a fresh batch when the same request is asked again after it is done", async () => {
+  const { user, base } = await setup();
+  const ask = async () =>
+    (
+      (await (
+        await request(base + "/batches", user, "POST", {
+          accountId: "profile",
+          sources: [{ kind: "free", count: 10 }],
+        })
+      ).json()) as any
+    ).batch;
+  const first = await ask();
+  expect((await ask()).id).toBe(first.id);
+  // Codex opens the private link when its pins are Ready.
+  const link = first.prompt.match(/\/api\/batch-ready\/\S+/)[0];
+  expect((await app.request(origin + link, {}, env)).status).toBe(200);
+  const second = await ask();
+  expect(second.id).not.toBe(first.id);
+  expect(second.prompt).toContain(second.id);
+  expect(second.prompt).not.toContain(first.id);
+  expect((await ask()).id).toBe(second.id);
+  await env.DB.prepare("UPDATE batches SET created_at=created_at-90000").run();
+  const third = await ask();
+  expect([first.id, second.id]).not.toContain(third.id);
+  expect((await ask()).id).toBe(third.id);
+  expect(
+    (
+      (await (await request(base + "/batches", user)).json()) as any
+    ).batches,
+  ).toHaveLength(3);
+});
 it("requires evidence for page offers instead of assuming every crochet pattern is free", async () => {
   const { user, base } = await setup();
   const { batch } = (await (

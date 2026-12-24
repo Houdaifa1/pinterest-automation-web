@@ -1631,3 +1631,39 @@ footer {
 .health.wait {border-color:#fbbf24;}
 @media(max-width:480px) {.queue-refresh{justify-content:space-between;width:100%;}.health > button,.health > a{width:100%;justify-content:center;}}
 .copy-prompt { margin-top: 16px; }
+
+.big { min-height:52px; padding:13px 22px; font-size:16px; }
+.pin-form { display:grid; gap:16px; margin-bottom:16px; }
+.pin-form > .field, .pin-form p { margin:0; }
+.pin-form .big, .wizard > .big { width:100%; }
+.pin-form-account { display:flex; align-items:center; gap:10px; }
+.pin-form-total { margin:0; text-align:center; color:var(--muted); font-size:14px; }
+.wizard .pin-form-total { margin-top:12px; }
+.amount-row { display:flex; gap:8px; flex-wrap:wrap; }
+.amount-row button { flex:1 1 56px; min-height:48px; font-size:16px; }
+.amount-row button[aria-pressed=true] { background:var(--ink); color:var(--bg); border-color:var(--ink); }
+.amount-row input { flex:1 1 90px; min-width:0; }
+.link-list { list-style:none; margin:0; padding:0; display:grid; gap:8px; }
+.link-list li { display:grid; grid-template-columns:minmax(0,1fr) auto 62px; align-items:center; gap:12px; font-size:14px; }
+.link-list li > span { overflow-wrap:anywhere; }
+.link-list select { min-height:44px; }
+.link-list small { color:var(--muted); text-align:right; }
+.link-list .image-error { grid-column:1/-1; }
+.link-button { background:transparent; border-color:transparent; text-decoration:underline; }
+.detailed-sources { display:grid; gap:12px; justify-items:start; }
+.detailed-sources > * { width:100%; }
+.prompt-steps { margin:16px 0; padding-left:22px; display:grid; gap:14px; }
+.prompt-steps li::marker { color:var(--muted); }
+.prompt-steps a { text-decoration:underline; }
+.prompt-steps .copy-prompt { margin:0; }
+.pick-accounts { display:grid; gap:12px; }
+.pick-account { border:1px solid var(--line); border-radius:10px; padding:14px 16px; display:grid; gap:12px; }
+.pick-account .check-row, .pick-account .field { margin:0; }
+.pick-account .form-grid { row-gap:14px; }
+.connection-row small { display:block; color:var(--muted); font-size:12px; }
+.setup-alerts { border:1px solid var(--line); border-radius:10px; padding:4px 16px; margin:16px 0; }
+.setup-alerts > summary { cursor:pointer; min-height:44px; display:flex; align-items:center; gap:8px; }
+.setup-alerts[open] { padding-bottom:16px; }
+.wizard .notice p { margin:0 0 10px; }
+@media(max-width:480px) { .link-list li { grid-template-columns:minmax(0,1fr) auto; } .link-list li > span { grid-column:1/-1; } }
+textarea.prompt-preview { width:100%; resize:vertical; }

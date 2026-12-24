@@ -29,8 +29,8 @@ export const setupMessages = {
     keepExistingBot: "Keep the existing bot",
     changeNotifications: "Change notifications",
     reviewAccounts: "Review Pinterest accounts",
-    foundPinterest: "Pinterest is connected. Choose its posting settings.",
-    addAndUpdate: "Add & update automation",
+    foundPinterest: "We found your Pinterest login.",
+    addAndUpdate: "Add account",
     connectAnotherPinterest: "Connect another Pinterest account",
     pinterestConnectionGuide:
       "In Activepieces: New Connection → Pinterest → sign in to the Pinterest account → Save. Then come back here.",

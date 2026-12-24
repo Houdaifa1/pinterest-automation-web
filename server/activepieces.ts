@@ -136,7 +136,15 @@ export async function connect(
   key: string,
   projectId?: string,
 ) {
-  const projects = await ap(key, "/projects?limit=100");
+  const projects = await ap(key, "/projects?limit=100").catch((e) => {
+    if (e instanceof PublicError && e.code === "reconnect")
+      throw new PublicError(
+        "wrong_key",
+        "Activepieces did not accept this key. Copy the whole key again and paste it here.",
+        400,
+      );
+    throw e;
+  });
   const list = (projects?.data || []).filter(
     (p: any) => typeof p.id === "string" && typeof p.displayName === "string",
   );
