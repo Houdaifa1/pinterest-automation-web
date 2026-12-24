@@ -552,4 +552,7 @@ The live owner queue is reconnected on its original flow and Sheet. The owner's 
 - Fixed: asking for the same thing again gave back the finished batch, so Codex made nothing new. A finished batch, or one older than a day, now gives a fresh one.
 - Fixed: Make similar opened the last draft instead of the chosen batch. A Start that failed marked a new setup as stopped. Errors could appear far above the button. A wrong key told new members to open Settings.
 - Proof: runtime, flow and engine checks and the production build pass. A new member was followed locally at 390 px and 1280 px with stand-in services: wrong key, right key, logins found, Start without Gmail, first pins, prompt, two pins from Codex to Ready in 1.7 seconds, one posted in 3.3 seconds, a second account and an existing flow.
-- Not done yet: release of this part, and a real new member going through it with real Activepieces logins.
+- Released 64b784e through GitHub run 51637445670. Make pins, Queue and home were checked live on the owner's account without posting or changing anything.
+- Found right after that release: while a version spreads, a request for the new script can be answered with the page itself, and the year long cache rule for /assets kept that wrong answer at one Cloudflare location (Lisbon). Visitors there could see a blank page. Posting was not affected.
+- Fix: files are now in /app, the year long rule is gone, and the release check waits until the real script and styles of the new version are served three times in a row.
+- Not done yet: a real new member going through setup with real Activepieces logins.
