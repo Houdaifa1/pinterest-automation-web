@@ -696,12 +696,33 @@ scheduleCallbacks.post("/:id/:token/finish", async (c) => {
         outcome: z.string().max(300),
       })
       .parse(await c.req.json());
-  // The engine put this pin back in the queue, so the same slot may try again.
-  if (body.outcome === "pinterest problem") {
+  // Pinterest did not answer: the engine put the pin back in the queue.
+  // Any other failure is safe to repeat only while the slot is still "claimed":
+  // the engine had not asked for permission to post, so nothing was published.
+  const retry =
+    body.outcome === "pinterest problem"
+      ? {
+          from: "'started','claimed'",
+          detail: "Pinterest did not answer. Trying again.",
+        }
+      : body.outcome === "error"
+        ? {
+            from: "'claimed'",
+            detail: "The run failed before posting. Trying again.",
+          }
+        : null;
+  if (retry) {
     const again = await c.env.DB.prepare(
-      `UPDATE schedule_jobs SET status='pending',lease_token=NULL,remote_run_id=NULL,started_at=?,detail='Pinterest did not answer. Trying again.' WHERE id=? AND automation_id=? AND lease_token=? AND status IN('started','claimed') AND attempts<${MAX_STARTS} AND planned_at>=?`,
+      `UPDATE schedule_jobs SET status='pending',lease_token=NULL,remote_run_id=NULL,started_at=?,detail=? WHERE id=? AND automation_id=? AND lease_token=? AND status IN(${retry.from}) AND attempts<${MAX_STARTS} AND planned_at>=?`,
     )
-      .bind(now(), body.id, a.id, body.token, now() - LATE_WINDOW)
+      .bind(
+        now(),
+        retry.detail,
+        body.id,
+        a.id,
+        body.token,
+        now() - LATE_WINDOW,
+      )
       .run();
     if (again.meta.changes) return c.json({ ok: true });
   }

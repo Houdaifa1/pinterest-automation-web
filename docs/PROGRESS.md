@@ -555,4 +555,7 @@ The live owner queue is reconnected on its original flow and Sheet. The owner's 
 - Released 64b784e through GitHub run 51637445670. Make pins, Queue and home were checked live on the owner's account without posting or changing anything.
 - Found right after that release: while a version spreads, a request for the new script can be answered with the page itself, and the year long cache rule for /assets kept that wrong answer at one Cloudflare location (Lisbon). Visitors there could see a blank page. Posting was not affected.
 - Fix: files are now in /app, the year long rule is gone, and the release check waits until the real script and styles of the new version are served three times in a row.
+- Released 4d2cc1a through GitHub run 51638542377, with the new file check passing. Lisbon and Madrid both served the right script and styles in 12 of 12 requests. Home, Make pins and Queue open in the owner's browser. The Cloudflare zone lets browsers keep these files for 4 hours at most.
+- First start of a member who had been stopped, 18:00 UTC: Activepieces accepted it and the run reached the website, then failed before asking for permission to post. Nothing was published and that queue had no Ready pins. The message is only in the member's own Activepieces. The same account had two such failures on 19 November, also exactly on the hour.
+- Such a failure is now tried again, up to 3 starts within 3 hours, but only while permission to post was never given. Not released yet.
 - Not done yet: a real new member going through setup with real Activepieces logins.

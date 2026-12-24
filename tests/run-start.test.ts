@@ -370,6 +370,39 @@ it("puts a slot back in line when Pinterest did not answer", async () => {
     lease_token: null,
   });
 });
+it("tries again after a short failure, but never once posting was allowed", async () => {
+  const { job, read, callback } = await setup();
+  const fail = async (status: string, attempts: number, offset: number) => {
+    const id = await job(now() - offset, {
+      status,
+      started_at: now(),
+      lease_token: "lease",
+    });
+    await env.DB.prepare("UPDATE schedule_jobs SET attempts=? WHERE id=?")
+      .bind(attempts, id)
+      .run();
+    await callback("finish", { id, token: "lease", outcome: "error" });
+    return read(id);
+  };
+  expect(await fail("claimed", 1, 0)).toMatchObject({
+    status: "pending",
+    lease_token: null,
+    detail: "The run failed before posting. Trying again.",
+  });
+  // Permission to post was given, so the pin may be on Pinterest.
+  expect(await fail("started", 1, 60)).toMatchObject({
+    status: "review",
+    detail: "error",
+  });
+  expect(await fail("claimed", 3, 120)).toMatchObject({
+    status: "review",
+    detail: "error",
+  });
+  expect(await fail("claimed", 1, 4 * 3600)).toMatchObject({
+    status: "review",
+    detail: "error",
+  });
+});
 it("does not post a time that passed while the automation was paused", async () => {
   const { id, request, job, read } = await setup();
   await env.DB.prepare("UPDATE automations SET status='paused'").run();
