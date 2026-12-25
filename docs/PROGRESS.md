@@ -580,7 +580,8 @@ The live owner queue is reconnected on its original flow and Sheet. The owner's 
 - The queue is a wall of pins with picture, time, title, board and tags. A pin opens with its full text, link and actions.
 - Posted pins use Pinterest's public picture and tags. Waiting pins need a flow with the new engine, which sends tags and small previews after posting is confirmed. Older flows show an Update button in the queue. Previews are stored in pin_pictures (migration 0015), 200 for each account at most, and removed after posting.
 - Tested locally by upgrading today's live version with data in it, on a phone and a computer size. Not tested: previews from the real Google Drive.
-- Not released yet. Release only after midnight UTC, because the database refuses changes while the limit is reached.
+- Released 0ef869b after midnight UTC through GitHub run 51690448137, with migrations 0014 and 0015. Live checks passed. No pin was lost: only the 22:00 slot fell in the outage, on an account with an empty queue.
+- The Update button on the owner's automation was refused: Activepieces has a draft of that flow from 6 December. Real previews from Google Drive are still not tested.
 
 ## 25 December 2026: fewer database reads
 
@@ -590,3 +591,4 @@ The live owner queue is reconnected on its original flow and Sheet. The owner's 
 - An open Queue page looks once a minute instead of every 20 seconds, and every 4 seconds while something is posting. Home looks every 2 minutes. Both look at once when the member comes back to the page.
 - Ended logins and old press counters are deleted once a day. No member data is deleted.
 - Tested on the local copy: setup, two posts by button and one by its planned time. Not released yet.
+- Leftover drafts: Activepieces opens a draft as soon as someone presses Test or touches a step, and that blocked every update from the website. The website now compares the draft with the running flow. When only test data differs it updates without a question. When it really differs it says so, with the date and one button to replace the draft. Nothing is replaced without that press.

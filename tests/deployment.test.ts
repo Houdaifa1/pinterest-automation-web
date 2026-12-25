@@ -69,7 +69,8 @@ function provider() {
     retryCount = 0,
     latestRunId = "seed-run",
     latestRunVersion = "version-1";
-  const calls: any[] = [];
+  const calls: any[] = [],
+    triggers: Record<string, any> = {};
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, options) => {
     const url = new URL(String(input)),
       method = options?.method || "GET",
@@ -77,11 +78,17 @@ function provider() {
     calls.push({ path: url.pathname, method, body });
     const respond = (value: any, code = 200) =>
       new Response(JSON.stringify(value), { status: code });
-    const flow = () => ({
+    const flow = (
+      wanted = url.searchParams.get("versionId") || "version-" + version,
+    ) => ({
       id: "new-flow",
       status,
       publishedVersionId: published,
-      version: { id: "version-" + version },
+      version: {
+        id: wanted,
+        created: "2026-12-06T21:41:00.000Z",
+        trigger: triggers[wanted],
+      },
     });
     if (url.pathname.endsWith("/flows") && method === "GET")
       return respond({ data: [] });
@@ -97,6 +104,7 @@ function provider() {
           return respond({}, 500);
         }
         version++;
+        triggers["version-" + version] = body.request.trigger;
       }
       if (body.type === "LOCK_AND_PUBLISH") published = "version-" + version;
       if (body.type === "CHANGE_STATUS") status = body.request.status;
@@ -160,8 +168,14 @@ function provider() {
     running() {
       runStatus = "RUNNING";
     },
-    draft() {
-      version++;
+    // Someone presses Test, or really edits a step, in the Activepieces editor.
+    draft(kind: "tested" | "edited" = "edited") {
+      const copy = structuredClone(triggers["version-" + version]);
+      copy.lastUpdatedDate = "2026-12-06T21:41:00.000Z";
+      copy.settings.sampleData = { lastTestDate: "2026-12-06T21:41:00.000Z" };
+      copy.valid = true;
+      if (kind === "edited") copy.nextAction.displayName = "My own change";
+      triggers["version-" + ++version] = copy;
     },
     republish() {
       version++;
@@ -435,21 +449,36 @@ it("waits for a scheduled run, on the same flow, when no recent run is left", as
   expect(remote.calls.some((c) => c.path.endsWith("/retry"))).toBe(false);
 });
 
-it("explains an open draft instead of overwriting it", async () => {
+it("explains a changed draft and only replaces it when the member says so", async () => {
   const a = await setup(),
     remote = provider();
   await deploy(env, "member", a);
   await reconcile(env, "member", await fresh());
   await env.DB.prepare("UPDATE automations SET revision=revision+1").run();
   remote.draft();
-  const before = remote.calls.length;
+  const before = remote.calls.length,
+    imports = () =>
+      remote.calls.slice(before).filter((c) => c.body?.type === "IMPORT_FLOW");
   await expect(deploy(env, "member", await fresh())).rejects.toMatchObject({
     code: "open_draft",
+    message: expect.stringContaining("from 6 December"),
   });
-  expect(
-    remote.calls.slice(before).some((c) => c.body?.type === "IMPORT_FLOW"),
-  ).toBe(false);
+  expect(imports()).toHaveLength(0);
   expect((await fresh()).status).toBe("running");
+  await deploy(env, "member", await fresh(), true);
+  expect(imports()).toHaveLength(1);
+  expect(JSON.stringify(imports()[0].body)).not.toContain("My own change");
+  expect((await fresh()).status).toBe("applying");
+});
+it("updates without a question when the draft only holds a test", async () => {
+  const a = await setup(),
+    remote = provider();
+  await deploy(env, "member", a);
+  await reconcile(env, "member", await fresh());
+  await env.DB.prepare("UPDATE automations SET revision=revision+1").run();
+  remote.draft("tested");
+  await deploy(env, "member", await fresh());
+  expect((await fresh()).status).toBe("applying");
 });
 
 it("keeps a post that waits for a restart, even when other settings changed", async () => {

@@ -1,3 +1,4 @@
+import { sameFlow } from "./flow-draft";
 import { Hono } from "hono";
 import { z } from "zod";
 import { template } from "../.build/engine";
@@ -273,7 +274,12 @@ async function install(
   });
   return publish(key, a.flow_id!);
 }
-export async function deploy(env: Env, userId: string, raw: Automation) {
+export async function deploy(
+  env: Env,
+  userId: string,
+  raw: Automation,
+  replaceDraft = false,
+) {
   let a = raw as DeployAutomation;
   if (!a.flow_id && (a as any).setup_intent === "existing")
     throw new PublicError(
@@ -297,16 +303,32 @@ export async function deploy(env: Env, userId: string, raw: Automation) {
     await resolveConfig(env, userId, a, a.config);
     if (a.flow_id && a.applied_revision > 0 && a.flow_version_id) {
       const remote = await ap(key, `/flows/${encodeURIComponent(a.flow_id)}`);
-      // Never overwrite edits someone left unpublished in the Activepieces editor.
+      // Never overwrite edits someone left unpublished in the Activepieces editor,
+      // unless there are none in it or the member chose to replace them.
       if (
+        !replaceDraft &&
         remote.publishedVersionId === a.flow_version_id &&
         remote.version?.id !== a.flow_version_id
-      )
-        throw new PublicError(
-          "open_draft",
-          "This flow has unpublished edits in Activepieces. Open it there, publish or discard the draft, then apply your settings again. Posting continues meanwhile.",
-          409,
+      ) {
+        const live = await ap(
+          key,
+          `/flows/${encodeURIComponent(a.flow_id)}?versionId=${encodeURIComponent(a.flow_version_id)}`,
         );
+        if (
+          live.version?.id !== a.flow_version_id ||
+          !sameFlow(remote.version?.trigger, live.version?.trigger)
+        ) {
+          const made = Date.parse(remote.version?.created || ""),
+            from = Number.isNaN(made)
+              ? ""
+              : ` from ${new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "long", timeZone: "UTC" }).format(made)}`;
+          throw new PublicError(
+            "open_draft",
+            `Activepieces has a draft of this flow${from} that was never published, and it is different from the flow that runs. You can replace it with your settings from this website, or open it in Activepieces first. Posting continues either way.`,
+            409,
+          );
+        }
+      }
       if (remote.publishedVersionId !== a.flow_version_id)
         throw new PublicError(
           "external_change",
@@ -813,7 +835,10 @@ export const deployment = new Hono<AppEnv>();
 deployment.post("/:id/deploy", async (c) => {
   const a = await owned(c);
   await rateLimit(c, `deploy:${a.id}`, 5, 300);
-  return c.json(await deploy(c.env, c.get("user").id, a), 202);
+  const { replaceDraft } = z
+    .object({ replaceDraft: z.boolean().default(false) })
+    .parse(await c.req.json().catch(() => ({})));
+  return c.json(await deploy(c.env, c.get("user").id, a, replaceDraft), 202);
 });
 deployment.post("/:id/reconcile", async (c) =>
   c.json(await reconcile(c.env, c.get("user").id, await owned(c))),

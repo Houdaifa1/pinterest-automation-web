@@ -194,7 +194,15 @@ function Status({
     </span>
   );
 }
-function ErrorBox({ error, retry }: { error: unknown; retry?: () => void }) {
+function ErrorBox({
+  error,
+  retry,
+  replaceDraft,
+}: {
+  error: unknown;
+  retry?: () => void;
+  replaceDraft?: () => void;
+}) {
   const { language, t } = useWorkspace();
   const { id } = useParams();
   const box = useRef<HTMLDivElement>(null);
@@ -215,6 +223,10 @@ function ErrorBox({ error, retry }: { error: unknown; retry?: () => void }) {
         <Link className="button" to={`/automations/${id}/setup?reconnect=1`}>
           {t("connect")}
         </Link>
+      ) : replaceDraft &&
+        error instanceof ApiError &&
+        error.code === "open_draft" ? (
+        <button onClick={replaceDraft}>Replace the draft and update</button>
       ) : (
         retry && <button onClick={retry}>{t("retry")}</button>
       )}
@@ -1020,7 +1032,7 @@ function AutomationPage() {
     setAutomation(r.automation);
     setDraft({ ...defaults(user), ...r.automation.config });
   };
-  const action = async (name: string, scoped = false) => {
+  const action = async (name: string, scoped = false, body: object = {}) => {
     setBusy(true);
     setError(null);
     try {
@@ -1028,7 +1040,7 @@ function AutomationPage() {
       await api(
         `/api/automations/${id}/${name}`,
         "POST",
-        name === "run" ? { requestId: crypto.randomUUID() } : {},
+        name === "run" ? { requestId: crypto.randomUUID() } : body,
       );
       await load();
       return true;
@@ -1201,6 +1213,9 @@ function AutomationPage() {
                 setError(null);
                 void refreshConnections();
               }}
+              replaceDraft={() =>
+                void action("deploy", false, { replaceDraft: true })
+              }
             />
           )}
           {saveError != null && (
