@@ -10,7 +10,8 @@ import { normalizedSpacing } from "../shared/posting-schedule";
 import { validateSchedule } from "./schedule-plan";
 import { configSchema } from "./config";
 import { telegramChecks } from "./telegram";
-import { callbacks, deployment } from "./deployment";
+import { callbacks, deploy, deployment, reconcile } from "./deployment";
+import { engineVersion } from "../.build/engine";
 import { bodyLimit } from "hono/body-limit";
 import { queue, scheduleCallbacks, dispatcher } from "./scheduler";
 import { catalog } from "./catalog";
@@ -422,6 +423,60 @@ app.post("/api/admin/users/:userId", async (c) => {
     ),
   ]);
   return c.json({ ok: true });
+});
+// The owner can bring every member's flow to the newest posting engine. Pins, times and
+// settings stay the same, and what a member has not applied yet is never applied here.
+app.get("/api/admin/automations", async (c) => {
+  if (c.get("user").email !== c.env.OWNER_EMAIL)
+    throw new PublicError("not_found", "Page not found.", 404);
+  const rows = await c.env.DB.prepare(
+    `SELECT a.id,a.name,a.status,a.engine,u.name AS member FROM automations a JOIN users u ON u.id=a.user_id
+ WHERE a.archived_at IS NULL AND a.flow_id IS NOT NULL AND a.applied_revision>0 AND u.status='active' ORDER BY a.created_at LIMIT 500`,
+  ).all<any>();
+  return c.json({
+    automations: rows.results.map(({ engine, ...a }) => ({
+      ...a,
+      current: engine === engineVersion,
+    })),
+  });
+});
+app.post("/api/admin/automations/:id/update", async (c) => {
+  if (c.get("user").email !== c.env.OWNER_EMAIL)
+    throw new PublicError("not_found", "Page not found.", 404);
+  const a = await c.env.DB.prepare(
+    "SELECT * FROM automations WHERE id=? AND archived_at IS NULL AND user_id IN(SELECT id FROM users WHERE status='active')",
+  )
+    .bind(c.req.param("id"))
+    .first<any>();
+  if (!a?.flow_id || !a.applied_revision)
+    throw new PublicError("not_found", "Automation not found.", 404);
+  // Already on its way: look how far it is.
+  if (["starting", "applying"].includes(a.status))
+    return c.json({ status: (await reconcile(c.env, a.user_id, a)).status });
+  if (a.engine === engineVersion) return c.json({ status: a.status });
+  if (!["running", "paused"].includes(a.status))
+    throw new PublicError(
+      "not_ready",
+      "This automation has a problem of its own. The member has to look at it first.",
+      409,
+    );
+  if (a.config !== a.applied_config)
+    throw new PublicError(
+      "member_changes",
+      "The member saved changes that are not in use yet. They choose when to use them.",
+      409,
+    );
+  const posting = await c.env.DB.prepare(
+    "SELECT 1 FROM schedule_jobs WHERE automation_id=? AND status IN('dispatched','claimed','started') LIMIT 1",
+  )
+    .bind(a.id)
+    .first();
+  if (posting) return c.json({ status: "posting" });
+  await c.env.DB.prepare("INSERT INTO audit VALUES(?,?,?,?,?)")
+    .bind(id(), c.get("user").id, a.user_id, "update", now())
+    .run();
+  await deploy(c.env, a.user_id, a);
+  return c.json({ status: "applying" }, 202);
 });
 app.delete("/api/me", async (c) => {
   const { confirm } = z

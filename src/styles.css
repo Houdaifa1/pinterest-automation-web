@@ -1681,3 +1681,9 @@ textarea.prompt-preview { width:100%; resize:vertical; }
   .prompt-list li { flex-direction:column; align-items:stretch; }
   .prompt-list .button-row > button { flex:1; }
 }
+.flow-updates { padding:20px; margin:20px 0; }
+.flow-updates h2, .flow-updates p { margin:0; }
+.flow-updates .section-heading p { color:var(--muted); margin-top:6px; }
+.flow-updates ul { list-style:none; margin:16px 0 0; padding:0; }
+.flow-updates li { display:flex; flex-wrap:wrap; justify-content:space-between; gap:4px 16px; padding:12px 0; border-top:1px solid var(--line); overflow-wrap:anywhere; }
+.flow-updates small { color:var(--muted); }

@@ -590,7 +590,7 @@ The live owner queue is reconnected on its original flow and Sheet. The owner's 
 - Measured with 10 automations and 2,000 old posts: 37 rows in a quiet minute, 38 every 15 minutes. That is about 1 percent of the daily limit.
 - An open Queue page looks once a minute instead of every 20 seconds, and every 4 seconds while something is posting. Home looks every 2 minutes. Both look at once when the member comes back to the page.
 - Ended logins and old press counters are deleted once a day. No member data is deleted.
-- Tested on the local copy: setup, two posts by button and one by its planned time. Not released yet.
+- Tested on the local copy: setup, two posts by button and one by its planned time.
 - Leftover drafts: Activepieces opens a draft as soon as someone presses Test or touches a step, and that blocked every update from the website. The website now compares the draft with the running flow. When only test data differs it updates without a question. When it really differs it says so, with the date and one button to replace the draft. Nothing is replaced without that press.
 - Pictures appear as soon as pins are ready. A run now sends all missing pictures (up to 200 for each account, before 40), and looks again after 8 seconds for new files that have no small version at Google yet. The page asks again for a picture that is still on its way.
 - An open Queue asks only "was the Sheet read again" every 6 seconds, which reads fewer than 8 rows, and loads the page when it was. The full page loads by itself every 2 minutes at most.
@@ -598,3 +598,12 @@ The live owner queue is reconnected on its original flow and Sheet. The owner's 
 - Local timing with the page open and files Google had no small version of for 5 seconds: 30 new pins on the page after 7 seconds, their pictures after 12. Real Activepieces runs start slower. Real Google Drive pictures are still not tested.
 - Pictures are at most 120 KB, are removed when the pin is posted, and picture copies of archived automations are removed once a day. The files in Drive are never touched.
 - Live check on 25 December until 14:13 UTC: 11 pins posted for all members, none failed.
+- Released cb5e772 through GitHub run 51800544396. The owner's automation was updated: the leftover draft held only dates, test data and `useDeno` on four code steps, so it was replaced. The update took 44 seconds. 157 real Google Drive pictures (9.3 MB) arrived in 12 seconds and show in the Queue.
+
+## 25 December 2026: update every member's flow
+
+- Owner request: update all automations. The Members page has a Versions list and one Update all button, for the owner only. It goes one by one and stops at the first failure.
+- `automations.engine` keeps which engine a flow runs. Every flow counts as older until its next update.
+- Left alone: a flow while a pin is being posted (it waits), saved changes the member has not applied, a real draft in Activepieces, and automations with a problem. A paused automation stays paused. Each update is written in the audit table.
+- `useDeno` no longer counts as a change in a draft.
+- Tested with the website tests and by pressing the button on the local copy: 5 seconds, same planned times. Not released yet.

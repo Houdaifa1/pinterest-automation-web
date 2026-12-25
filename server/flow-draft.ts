@@ -17,6 +17,8 @@ const testOnly = new Set([
   "inputUiInfo",
   "propertySettings",
   "lastTestDate",
+  // The editor adds this to code steps by itself.
+  "useDeno",
 ]);
 function meaning(step: any): any {
   if (!step || typeof step !== "object") return step ?? null;

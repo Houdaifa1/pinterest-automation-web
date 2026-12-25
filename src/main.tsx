@@ -3620,6 +3620,110 @@ function Pins({
     </section>
   );
 }
+// Brings every flow to the newest version, one after the other. Stops at a failure.
+function FlowUpdates() {
+  const [flows, setFlows] = useState<any[]>([]),
+    [notes, setNotes] = useState<Record<string, string>>({}),
+    [working, setWorking] = useState(false),
+    [error, setError] = useState<unknown>(null);
+  const load = async () => {
+    const next = (await api("/api/admin/automations")).automations;
+    setFlows(next);
+    return next as any[];
+  };
+  useEffect(() => {
+    void load().catch(setError);
+  }, []);
+  const old = flows.filter((f) => !f.current);
+  const note = (id: string, text: string) =>
+    setNotes((n) => ({ ...n, [id]: text }));
+  const updateAll = async () => {
+    setWorking(true);
+    setError(null);
+    try {
+      for (const flow of old) {
+        note(flow.id, "Updating");
+        const until = Date.now() + 240000;
+        let state = "";
+        while (Date.now() < until) {
+          try {
+            state = (
+              await api(`/api/admin/automations/${flow.id}/update`, "POST")
+            ).status;
+          } catch (e) {
+            // These leave the flow exactly as it was, so the next one can go on.
+            if (
+              e instanceof ApiError &&
+              ["open_draft", "member_changes", "not_ready"].includes(e.code)
+            ) {
+              note(
+                flow.id,
+                e.code === "open_draft"
+                  ? "Left alone. The member has a draft in Activepieces."
+                  : e.message,
+              );
+              state = "skipped";
+              break;
+            }
+            throw e;
+          }
+          if (!["starting", "applying", "posting"].includes(state)) break;
+          await new Promise((r) => setTimeout(r, 5000));
+        }
+        if (state === "skipped") continue;
+        const now = (await load()).find((f) => f.id === flow.id);
+        if (!now?.current) {
+          note(flow.id, "Not finished. Check this one before the others.");
+          break;
+        }
+        note(flow.id, "");
+      }
+    } catch (e) {
+      setError(e);
+    } finally {
+      await load().catch(() => {});
+      setWorking(false);
+    }
+  };
+  if (!flows.length) return error ? <ErrorBox error={error} /> : null;
+  return (
+    <section className="panel flow-updates">
+      <div className="section-heading">
+        <div>
+          <h2>Versions</h2>
+          <p>
+            {old.length
+              ? `${old.length} of ${flows.length} automations use an older version. Pins, times and settings stay the same.`
+              : "Every automation has the newest version."}
+          </p>
+        </div>
+        {old.length > 0 && (
+          <button
+            className="primary"
+            disabled={working}
+            onClick={() => void updateAll()}
+          >
+            {working ? "Updating…" : "Update all"}
+          </button>
+        )}
+      </div>
+      {error != null && <ErrorBox error={error} />}
+      <ul>
+        {flows.map((f) => (
+          <li key={f.id}>
+            <span>
+              <strong>{f.member}</strong> {f.name}
+              {f.status === "paused" ? " (paused)" : ""}
+            </span>
+            <small role="status">
+              {notes[f.id] || (f.current ? "Newest version" : "Older version")}
+            </small>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
 function Members() {
   const { user, t, language } = useWorkspace();
   const [members, setMembers] = useState<any[]>([]),
@@ -3636,6 +3740,7 @@ function Members() {
     <main>
       <h1>{t("members")}</h1>
       {error != null && <ErrorBox error={error} />}
+      <FlowUpdates />
       <div className="panel member-list">
         {members.map((m) => (
           <div className="member" key={m.id}>

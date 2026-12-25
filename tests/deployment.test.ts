@@ -1,6 +1,7 @@
 import { env } from "cloudflare:test";
 import { afterEach, expect, it, vi } from "vitest";
 import { defaultState, emptyAccount } from "../engine/panel/generator.js";
+import app from "../server/app";
 import { deploy, reconcile } from "../server/deployment";
 import { encrypt } from "../server/security";
 afterEach(() => vi.restoreAllMocks());
@@ -174,6 +175,9 @@ function provider() {
       copy.lastUpdatedDate = "2026-12-06T21:41:00.000Z";
       copy.settings.sampleData = { lastTestDate: "2026-12-06T21:41:00.000Z" };
       copy.valid = true;
+      // Activepieces adds this to code steps on its own.
+      for (let step = copy; step; step = step.nextAction)
+        if (step.type === "CODE") step.settings.useDeno = true;
       if (kind === "edited") copy.nextAction.displayName = "My own change";
       triggers["version-" + ++version] = copy;
     },
@@ -509,4 +513,105 @@ it("keeps a post that waits for a restart, even when other settings changed", as
     schedule_revision: applied_revision + 1,
   });
   expect(remote.created).toBe(1);
+});
+
+const origin = "http://localhost:8788";
+async function signIn(account: string) {
+  const headers = { Origin: origin, "Content-Type": "application/json" };
+  const login = await app.request(
+    `${origin}/auth/dev`,
+    { method: "POST", headers, body: JSON.stringify({ account }) },
+    env,
+  );
+  const Cookie = login.headers.get("Set-Cookie")!.split(";")[0];
+  const me: any = await (
+    await app.request(`${origin}/api/me`, { headers: { Cookie } }, env)
+  ).json();
+  return async (path: string, method = "GET") => {
+    const r = await app.request(
+      origin + path,
+      { method, headers: { ...headers, Cookie, "X-CSRF-Token": me.csrf } },
+      env,
+    );
+    return { code: r.status, body: (await r.json()) as any };
+  };
+}
+const update = `/api/admin/automations/${firstId}/update`;
+// A member's flow that runs well on an older version.
+async function olderFlow() {
+  const a = await setup(),
+    remote = provider();
+  await deploy(env, "member", a);
+  await reconcile(env, "member", await fresh());
+  await env.DB.prepare("UPDATE automations SET engine='older'").run();
+  return { remote, owner: await signIn("owner") };
+}
+it.each(["running", "paused"])(
+  "lets only the owner bring a %s member's flow to the newest version, and changes nothing else",
+  async (state) => {
+    const { remote, owner } = await olderFlow();
+    if (state === "paused") {
+      remote.pause();
+      await env.DB.prepare("UPDATE automations SET status='paused'").run();
+    }
+    const before = await fresh();
+    const listed = (await owner("/api/admin/automations")).body.automations;
+    expect(listed).toEqual([
+      {
+        id: firstId,
+        name: "Posting",
+        status: state,
+        member: "Member",
+        current: false,
+      },
+    ]);
+    const other = await signIn("member-b");
+    expect((await other(update, "POST")).code).toBe(404);
+    expect((await other("/api/admin/automations")).code).toBe(404);
+    expect((await owner(update, "POST")).body).toEqual({ status: "applying" });
+    expect((await owner(update, "POST")).body).toEqual({ status: state });
+    const after = await fresh();
+    for (const key of ["config", "applied_config", "revision", "flow_id"])
+      expect(after[key]).toEqual(before[key]);
+    expect(after.applied_revision).toBe(before.applied_revision);
+    expect(after.sheet_url).toBe(before.sheet_url);
+    expect(remote.created).toBe(1);
+    const calls = remote.calls.length;
+    // A second press finds nothing to do.
+    expect((await owner(update, "POST")).body).toEqual({ status: state });
+    expect(remote.calls).toHaveLength(calls);
+    expect(
+      (await owner("/api/admin/automations")).body.automations[0].current,
+    ).toBe(true);
+  },
+);
+it("leaves a member's flow alone while it posts, or when the member has changes of their own", async () => {
+  const { remote, owner } = await olderFlow();
+  const calls = remote.calls.length;
+  await env.DB.prepare(
+    "INSERT INTO schedule_jobs(id,automation_id,account_id,account_name,schedule_revision,planned_at,local_day,status) VALUES('now',?,'profile','testprofile',1,unixepoch(),'2026-12-25','started')",
+  )
+    .bind(firstId)
+    .run();
+  expect((await owner(update, "POST")).body).toEqual({ status: "posting" });
+  await env.DB.prepare("UPDATE schedule_jobs SET status='completed'").run();
+  const { config } = await fresh();
+  await env.DB.prepare(
+    "UPDATE automations SET config=json_set(config,'$.lowQueue',9),revision=revision+1",
+  ).run();
+  const refused = await owner(update, "POST");
+  expect([refused.code, refused.body.error]).toEqual([409, "member_changes"]);
+  expect(remote.calls).toHaveLength(calls);
+  await env.DB.prepare(
+    "UPDATE automations SET config=?,revision=applied_revision",
+  )
+    .bind(config)
+    .run();
+  remote.draft();
+  const draft = await owner(update, "POST");
+  expect([draft.code, draft.body.error]).toEqual([409, "open_draft"]);
+  expect((await fresh()).status).toBe("running");
+  expect(
+    remote.calls.slice(calls).some((c) => c.body?.type === "IMPORT_FLOW"),
+  ).toBe(false);
 });

@@ -1,7 +1,7 @@
 import { sameFlow } from "./flow-draft";
 import { Hono } from "hono";
 import { z } from "zod";
-import { template } from "../.build/engine";
+import { engineVersion, template } from "../.build/engine";
 import { buildWebsiteFlow } from "./flow-builder.mjs";
 import { defaultState } from "../engine/panel/generator.js";
 import { owned } from "./access";
@@ -802,7 +802,7 @@ async function reconcileState(env: Env, userId: string, raw: Automation) {
       );
     await env.DB.batch([
       env.DB.prepare(
-        "UPDATE automations SET status=?,bootstrap=0,day_slots_enabled=1,batch_schedule_enabled=1,applied_config=deploy_config,applied_revision=?,seed_run_id=?,seed_at=?,last_run_id=NULL,sheet_url=?,flow_version_id=?,error_code=NULL WHERE id=?",
+        "UPDATE automations SET status=?,bootstrap=0,day_slots_enabled=1,batch_schedule_enabled=1,applied_config=deploy_config,applied_revision=?,seed_run_id=?,seed_at=?,last_run_id=NULL,sheet_url=?,flow_version_id=?,engine=?,error_code=NULL WHERE id=?",
       ).bind(
         a.resume_after_apply ? "running" : "paused",
         a.target_revision,
@@ -810,6 +810,7 @@ async function reconcileState(env: Env, userId: string, raw: Automation) {
         now(),
         sheet,
         installedVersion,
+        engineVersion,
         a.id,
       ),
       ...pendingPlanChanges(env, a, a.deploy_config!, a.target_revision!),
