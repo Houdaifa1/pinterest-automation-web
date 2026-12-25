@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
-import { ExternalLink, Image as ImageIcon, X } from "lucide-react";
+import { ExternalLink, X } from "lucide-react";
 import { api } from "./api";
 export type QueuePin = {
   id: string;
@@ -66,41 +66,135 @@ export function usePosted(
     };
   };
 }
-function Picture({
-  automationId,
-  accountId,
-  pin,
-  image,
-  version,
-}: {
-  automationId: string;
-  accountId: string;
-  pin: QueuePin;
-  image: string;
-  version: number;
-}) {
+const RETRY_AFTER = [2000, 3000, 5000, 8000, 12000, 20000, 30000];
+// The picture of a pin, or nothing when there is none yet. Never an empty box.
+function usePicture(
+  automationId: string,
+  accountId: string,
+  pin: QueuePin,
+  image: string,
+  version: number,
+) {
   // Only a flow that sends tags also sends pictures.
   const own =
     pin.status !== "Done" && pin.keywords !== undefined && pin.media
       ? `/api/automations/${automationId}/pictures/${encodeURIComponent(accountId)}/${encodeURIComponent(pin.id)}?v=${mark(pin.media)}`
       : "";
   const source = image || own;
-  const [failed, setFailed] = useState("");
-  const missing = !source || failed === `${source}|${version}`;
-  return missing ? (
-    <span className="pin-blank" aria-hidden="true">
-      <ImageIcon size={26} />
-    </span>
-  ) : (
+  const [failed, setFailed] = useState(""),
+    [late, setLate] = useState({ source: "", url: "" });
+  const attempt = `${source}|${version}`,
+    url = late.source === source ? late.url : failed === attempt ? "" : source;
+  // Right after the Sheet is read, the pictures of new pins are still on their way.
+  useEffect(() => {
+    if (!own || source !== own || url || Date.now() / 1000 - version > 180)
+      return;
+    let timer = 0,
+      tries = 0;
+    const again = () => {
+      if (tries >= RETRY_AFTER.length) return;
+      timer = window.setTimeout(() => {
+        const next = `${source}&again=${tries}`,
+          picture = new Image();
+        picture.onload = () => timer && setLate({ source, url: next });
+        picture.onerror = () => timer && again();
+        picture.src = next;
+      }, RETRY_AFTER[tries++]);
+    };
+    again();
+    return () => {
+      window.clearTimeout(timer);
+      timer = 0;
+    };
+  }, [own, source, url, version]);
+  return url ? (
     <img
-      key={version}
-      src={source}
+      key={url}
+      src={url}
       alt=""
       loading="lazy"
       decoding="async"
-      onError={() => setFailed(`${source}|${version}`)}
+      onError={() => {
+        setLate({ source: "", url: "" });
+        setFailed(attempt);
+      }}
     />
+  ) : null;
+}
+function PinCard({
+  automationId,
+  accountId,
+  pin,
+  image,
+  tags,
+  number,
+  time,
+  version,
+  open,
+}: {
+  automationId: string;
+  accountId: string;
+  pin: QueuePin;
+  image: string;
+  tags: string[];
+  number: number;
+  time: string;
+  version: number;
+  open: () => void;
+}) {
+  const picture = usePicture(automationId, accountId, pin, image, version);
+  const marks = (
+    <>
+      {number > 0 && <span className="pin-number">{number}</span>}
+      {pin.status !== "Ready" && pin.status !== "Done" && (
+        <span className="pin-state">{words[pin.status] || pin.status}</span>
+      )}
+    </>
   );
+  return (
+    <button
+      className={`pin-card ${picture ? "" : "text-only"}`}
+      aria-label={`Open pin: ${pin.title || "Untitled pin"}`}
+      onClick={open}
+    >
+      {picture ? (
+        <span className="pin-picture">
+          {picture}
+          {marks}
+        </span>
+      ) : (
+        <span className="pin-marks">{marks}</span>
+      )}
+      <span className="pin-time">{time}</span>
+      <span className="pin-title">{pin.title || "Untitled pin"}</span>
+      <span className="pin-board">{pin.board || "Board not set"}</span>
+      {tags.length > 0 && (
+        <span className="pin-tags">
+          {tags.slice(0, 3).map((tag) => (
+            <span key={tag}>{tag}</span>
+          ))}
+          {tags.length > 3 && <span>+{tags.length - 3}</span>}
+        </span>
+      )}
+      {pin.error && <span className="pin-problem">{pin.error}</span>}
+    </button>
+  );
+}
+function PinPicture(props: {
+  automationId: string;
+  accountId: string;
+  pin: QueuePin;
+  image: string;
+  version: number;
+}) {
+  const picture = usePicture(
+    props.automationId,
+    props.accountId,
+    props.pin,
+    props.image,
+    props.version,
+  );
+  return picture && <div className="pin-picture">{picture}</div>;
 }
 export function PinGrid({
   automationId,
@@ -109,7 +203,6 @@ export function PinGrid({
   look,
   when,
   numbered,
-  plain,
   version,
   disabled,
   act,
@@ -120,7 +213,6 @@ export function PinGrid({
   look: (pin: QueuePin) => { image: string; tags: string[] };
   when: (pin: QueuePin) => string;
   numbered: boolean;
-  plain: boolean;
   version: number;
   disabled: boolean;
   act: (
@@ -168,46 +260,22 @@ export function PinGrid({
   };
   return (
     <>
-      <ul className={`pin-grid ${plain ? "plain" : ""}`}>
+      <ul className="pin-grid">
         {pins.map((pin, index) => {
           const { image, tags } = look(pin);
           return (
             <li key={pin.id}>
-              <button
-                className="pin-card"
-                aria-label={`Open pin: ${pin.title || "Untitled pin"}`}
-                onClick={() => setOpenId(pin.id)}
-              >
-                <span className="pin-picture">
-                  <Picture
-                    automationId={automationId}
-                    accountId={accountId}
-                    pin={pin}
-                    image={image}
-                    version={version}
-                  />
-                  {numbered && <span className="pin-number">{index + 1}</span>}
-                  {pin.status !== "Ready" && pin.status !== "Done" && (
-                    <span className="pin-state">
-                      {words[pin.status] || pin.status}
-                    </span>
-                  )}
-                </span>
-                <span className="pin-time">{when(pin)}</span>
-                <span className="pin-title">{pin.title || "Untitled pin"}</span>
-                <span className="pin-board">
-                  {pin.board || "Board not set"}
-                </span>
-                {tags.length > 0 && (
-                  <span className="pin-tags">
-                    {tags.slice(0, 3).map((tag) => (
-                      <span key={tag}>{tag}</span>
-                    ))}
-                    {tags.length > 3 && <span>+{tags.length - 3}</span>}
-                  </span>
-                )}
-                {pin.error && <span className="pin-problem">{pin.error}</span>}
-              </button>
+              <PinCard
+                automationId={automationId}
+                accountId={accountId}
+                pin={pin}
+                image={image}
+                tags={tags}
+                number={numbered ? index + 1 : 0}
+                time={when(pin)}
+                version={version}
+                open={() => setOpenId(pin.id)}
+              />
             </li>
           );
         })}
@@ -223,15 +291,14 @@ export function PinGrid({
               <Dialog.Close className="pin-close" aria-label="Close">
                 <X size={20} />
               </Dialog.Close>
-              <div className="pin-picture">
-                <Picture
-                  automationId={automationId}
-                  accountId={accountId}
-                  pin={shown}
-                  image={look(shown).image}
-                  version={version}
-                />
-              </div>
+              <PinPicture
+                key={shown.id}
+                automationId={automationId}
+                accountId={accountId}
+                pin={shown}
+                image={look(shown).image}
+                version={version}
+              />
               <div className="pin-story">
                 <p className="pin-time">
                   {when(shown)}

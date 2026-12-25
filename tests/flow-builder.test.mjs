@@ -612,8 +612,23 @@ for (const alerts of [true, false])
       snapshot = null;
       await refresh();
       assert.equal(pictures.length, 1);
-      // The Google login is never sent to another website.
+      // Google has no small version of a brand new file yet. The same run looks again.
       broken = false;
+      const file = [...w.files.values()].find((f) => f.name === "test.jpg"),
+        realTimeout = globalThis.setTimeout;
+      let waits = 0;
+      delete file.thumbnailLink;
+      globalThis.setTimeout = (fn, ms, ...rest) => {
+        if (ms !== 8000) return realTimeout(fn, ms, ...rest);
+        waits++;
+        file.thumbnailLink = thumbnail;
+        return realTimeout(fn, 0);
+      };
+      await refresh();
+      globalThis.setTimeout = realTimeout;
+      assert.equal(waits, 1);
+      assert.equal(pictures.length, 2);
+      // The Google login is never sent to another website.
       googleToken = "";
       [...w.files.values()].find((f) => f.name === "test.jpg").thumbnailLink =
         "https://example.com/google.com/x=s220";

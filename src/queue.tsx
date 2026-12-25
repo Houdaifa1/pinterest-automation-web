@@ -59,7 +59,8 @@ export function Queue({
     automation.id,
     config.accounts,
   );
-  const loadId = useRef(0);
+  const loadId = useRef(0),
+    loadedAt = useRef(0);
   const today = slotInput(Date.now() / 1000, config.timeZone).slice(0, 10);
   const chooseDay = (value: string) => {
     setDay(value);
@@ -70,6 +71,7 @@ export function Queue({
   const asked = useRef("");
   const load = async () => {
     const seq = ++loadId.current;
+    loadedAt.current = Date.now();
     try {
       const next = await api(
         `/api/automations/${automation.id}/queue?day=${encodeURIComponent(day)}`,
@@ -83,18 +85,31 @@ export function Queue({
       if (seq === loadId.current) setError(e);
     }
   };
-  // Something is moving: look every few seconds. Otherwise once a minute is enough,
-  // and the page looks again by itself when the member comes back to it.
+  // Something is moving: look every few seconds. Otherwise only ask if the Sheet was
+  // read again, and load the page when it was. That shows new pins within seconds.
   const inMotion =
     data?.sync?.state === "running" ||
     (data?.recent || []).some((j: any) =>
       ["dispatched", "claimed", "started"].includes(j.status),
     );
+  const newest = Math.max(
+    0,
+    ...(data?.snapshots || []).map((s: any) => s.syncedAt || 0),
+  );
   useEffect(() => {
-    const every = inMotion || wanted.current > Date.now() ? 4000 : 60000;
-    const timer = setInterval(() => {
-      if (document.visibilityState === "visible") void load();
-    }, every);
+    const moving = inMotion || wanted.current > Date.now();
+    const timer = setInterval(
+      async () => {
+        if (document.visibilityState !== "visible") return;
+        if (moving || Date.now() - loadedAt.current > 120000)
+          return void load();
+        const latest = await api(
+          `/api/automations/${automation.id}/queue/latest`,
+        ).catch(() => null);
+        if (latest && latest.syncedAt > newest) void load();
+      },
+      moving ? 4000 : 6000,
+    );
     return () => clearInterval(timer);
   }, [inMotion, data, day, automation.id]);
   // Opening the page or coming back to it reads the Sheet when the last read is old.
@@ -129,8 +144,19 @@ export function Queue({
     const back = () => {
       if (document.visibilityState === "visible") void catchUp();
     };
+    // Coming back from another window next to this one counts too.
+    let looked = Date.now();
+    const focus = () => {
+      if (Date.now() - looked < 10000) return;
+      looked = Date.now();
+      back();
+    };
     document.addEventListener("visibilitychange", back);
-    return () => document.removeEventListener("visibilitychange", back);
+    window.addEventListener("focus", focus);
+    return () => {
+      document.removeEventListener("visibilitychange", back);
+      window.removeEventListener("focus", focus);
+    };
   }, [
     automation.id,
     automation.appliedRevision,
@@ -657,7 +683,6 @@ export function Queue({
                         look={look}
                         when={when}
                         numbered={filter === "Ready"}
-                        plain={plainFlow && filter !== "Done"}
                         version={snap.syncedAt}
                         disabled={Boolean(stale) || working}
                         act={(pin, what) => {

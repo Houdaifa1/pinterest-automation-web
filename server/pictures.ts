@@ -6,7 +6,6 @@ import type { AppEnv, Env } from "./types";
 // Pictures only make the queue easier to read. Nothing about posting depends on them.
 const WAITING = ["Ready", "Draft", "Error", "Needs review", "Posting"];
 const PER_ACCOUNT = 200;
-const PER_RUN = 40;
 const MAX_BYTES = 120000;
 // The database holds 500 MB. Pictures stop long before that, everything else goes on.
 const FULL = 300000000;
@@ -41,10 +40,7 @@ export async function wantedPictures(
   const have = new Set(
     saved.filter((s) => current.get(s.pin_id) === s.media).map((s) => s.pin_id),
   );
-  return waiting
-    .filter((p) => !have.has(p.id))
-    .slice(0, PER_RUN)
-    .map((p) => p.id);
+  return waiting.filter((p) => !have.has(p.id)).map((p) => p.id);
 }
 function imageType(b: Uint8Array) {
   if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return "image/jpeg";

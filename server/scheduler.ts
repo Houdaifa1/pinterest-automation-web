@@ -491,6 +491,10 @@ export async function tick(env: Env, at = now()) {
       env.DB.prepare("DELETE FROM rate_limits WHERE reset_at<?").bind(
         at - 86400,
       ),
+      // Small copies of pictures for automations that are put away. The files stay in Drive.
+      env.DB.prepare(
+        "DELETE FROM pin_pictures WHERE automation_id IN(SELECT id FROM automations WHERE archived_at IS NOT NULL)",
+      ),
     ]);
   const automations = (
     await env.DB.prepare(
@@ -885,6 +889,16 @@ scheduleCallbacks.post("/:id/:token/picture", async (c) => {
   return c.json({ saved: await savePicture(c.env, a.id, account.id, body) });
 });
 export const queue = new Hono<AppEnv>();
+// An open page asks this often, so it reads almost nothing: when was the Sheet last read.
+queue.get("/:id/queue/latest", async (c) => {
+  const a = await owned(c);
+  const latest = await c.env.DB.prepare(
+    "SELECT MAX(synced_at) AS at FROM queue_snapshots WHERE automation_id=?",
+  )
+    .bind(a.id)
+    .first<{ at: number | null }>();
+  return c.json({ syncedAt: latest?.at || 0 });
+});
 queue.get("/:id/queue", async (c) => {
   const a = (await owned(c)) as ScheduledAutomation;
   if (a.scheduler_enabled && ["running", "paused"].includes(a.status))

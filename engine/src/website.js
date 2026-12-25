@@ -36,28 +36,38 @@ async function applyWebsiteCommands(gTok, sheetId, config, commands) {
   return results;
 }
 // Small previews for the website's queue. A problem here is never a posting problem.
+const PICTURE_WAIT = 8000;
 async function sendPictures(gTok, base, missing) {
-  const until = Date.now() + 25000;
+  const until = Date.now() + 60000;
   let sent = 0;
   for (const {account,folder,pins} of missing) {
     try {
-      if (!folder || Date.now() > until) continue;
-      const files = new Map((await drive.listFolder(gTok, folder)).map(f=>[f.name.trim().toLowerCase(),f]));
-      const send = async (pin) => {
-        try {
-          const ref = splitList(pin.media, /[,\n]+/)[0] || '';
-          const file = files.get(ref.toLowerCase()) || [...files.values()].find(f=>f.id===driveIdFromText(ref));
-          // The Google login only ever goes to Google.
-          if (!/^https:\/\/[\w.-]+\.google(usercontent)?\.com\//.test(file?.thumbnailLink || '') || Date.now() > until) return;
-          const image = await fetch(file.thumbnailLink.replace(/=s\d+$/, '=s480'), {headers:{Authorization:`Bearer ${gTok}`},signal:AbortSignal.timeout(8000)});
-          if (!image.ok) return;
-          const bytes = Buffer.from(await image.arrayBuffer());
-          if (!bytes.length || bytes.length > 120000) return;
-          const answer = await websiteRequest(base,'/picture',{account,pinId:pin.id,media:pin.media,data:bytes.toString('base64')});
-          if (answer.saved) sent++;
-        } catch { /* The next run tries this one again. */ }
-      };
-      for (let i=0; i<pins.length; i+=6) await Promise.all(pins.slice(i,i+6).map(send));
+      if (!folder) continue;
+      let left = pins;
+      // Google needs a few seconds to make the small version of a new file, so look again.
+      for (let round=0; round<3 && left.length && Date.now()<until; round++) {
+        if (round) await new Promise(r=>setTimeout(r,PICTURE_WAIT));
+        const files = new Map((await drive.listFolder(gTok, folder)).map(f=>[f.name.trim().toLowerCase(),f])), later = [];
+        const send = async (pin) => {
+          try {
+            const ref = splitList(pin.media, /[,\n]+/)[0] || '';
+            const file = files.get(ref.toLowerCase()) || [...files.values()].find(f=>f.id===driveIdFromText(ref));
+            if (!file || Date.now() > until) return;
+            if (!file.thumbnailLink) return void later.push(pin);
+            // The Google login only ever goes to Google.
+            if (!/^https:\/\/[\w.-]+\.google(usercontent)?\.com\//.test(file.thumbnailLink)) return;
+            const image = await fetch(file.thumbnailLink.replace(/=s\d+$/, '=s480'), {headers:{Authorization:`Bearer ${gTok}`},signal:AbortSignal.timeout(8000)});
+            if (!image.ok) return void later.push(pin);
+            const bytes = Buffer.from(await image.arrayBuffer());
+            if (!bytes.length || bytes.length > 120000) return;
+            const answer = await websiteRequest(base,'/picture',{account,pinId:pin.id,media:pin.media,data:bytes.toString('base64')});
+            if (answer.saved) sent++;
+          } catch { /* The next run tries this one again. */ }
+        };
+        // The next pins to be posted come first.
+        for (let i=0; i<left.length; i+=8) await Promise.all(left.slice(i,i+8).map(send));
+        left = later;
+      }
     } catch { /* The queue still shows titles and times. */ }
   }
   return sent;

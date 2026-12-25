@@ -1016,6 +1016,14 @@ it("keeps small pictures for waiting pins only, and asks for the missing ones", 
   );
   expect(missing.status).toBe(404);
   expect(missing.headers.get("Cache-Control")).toBe("no-store");
+  // An open page learns from this that the Sheet was read again.
+  const latest: any = await (
+    await request(`/api/automations/${a.id}/queue/latest`)
+  ).json();
+  expect(latest.syncedAt).toBeGreaterThan(Date.now() / 1000 - 60);
+  // A big batch gets all its pictures in one go.
+  const many = Array.from({ length: 120 }, (_, i) => pin(`big-${i}`, "Ready"));
+  expect(await snapshot([...waiting, ...many])).toHaveLength(121);
   // Nobody can open it without being signed in as its owner.
   expect((await app.request(origin + url, {}, env)).status).toBe(401);
   // A changed file needs a new picture, and a posted pin gives its space back.

@@ -664,6 +664,9 @@ it("reads only a few rows for each minute and page, however many posts came befo
   await get(`/api/automations/${s.id}/queue`)();
   expect(await w.rows(get("/api/automations"))).toBeLessThan(100);
   expect(await w.rows(get(`/api/automations/${s.id}/queue`))).toBeLessThan(150);
+  // An open page asks this every few seconds.
+  const latest = `/api/automations/${s.id}/queue/latest`;
+  expect(await w.rows(get(latest))).toBeLessThan(8);
   // A day further ahead is planned when it is opened, and stays cheap too.
   const later = new Date(Date.now() + 9 * 86400000).toISOString().slice(0, 10);
   expect(
@@ -717,6 +720,26 @@ it("cleans up ended logins once a day and keeps the ones in use", async () => {
   await env.DB.prepare("INSERT INTO sessions VALUES('ended',?,'x',?)")
     .bind(user, now() - 3 * 86400)
     .run();
+  // Small picture copies of an automation that was put away go too, others stay.
+  const first: any = await env.DB.prepare("SELECT * FROM automations").first();
+  const away: Record<string, any> = {
+    ...first,
+    id: crypto.randomUUID(),
+    flow_id: "away",
+    callback_hash: "away",
+    archived_at: now(),
+  };
+  await env.DB.prepare(
+    `INSERT INTO automations(${Object.keys(away).join(",")}) VALUES(${Object.keys(away).map(() => "?")})`,
+  )
+    .bind(...Object.values(away))
+    .run();
+  for (const owner of [first.id, away.id])
+    await env.DB.prepare(
+      "INSERT INTO pin_pictures VALUES(?,'profile','pin','a.jpg','image/jpeg',1,x'00',1)",
+    )
+      .bind(owner)
+      .run();
   const day = Math.floor(now() / 86400) * 86400;
   await tick(env, day + 201 * 60);
   const sessions = async () =>
@@ -724,5 +747,9 @@ it("cleans up ended logins once a day and keeps the ones in use", async () => {
   const before = await sessions();
   await tick(env, day + 200 * 60);
   expect(await sessions()).toBe(before - 1);
+  expect(
+    (await env.DB.prepare("SELECT automation_id AS id FROM pin_pictures").all())
+      .results,
+  ).toEqual([{ id: first.id }]);
   expect((await request("/api/me")).status).toBe(200);
 });

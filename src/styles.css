@@ -1618,8 +1618,14 @@ textarea.prompt-preview { width:100%; resize:vertical; }
 .pin-picture { position:relative; display:block; aspect-ratio:2/3; border-radius:16px; overflow:hidden; background:var(--soft); }
 .pin-picture::after { content:""; position:absolute; inset:0; transition:background .15s; pointer-events:none; }
 .pin-picture img { display:block; width:100%; height:100%; object-fit:cover; }
-.pin-blank { display:grid; place-items:center; height:100%; color:#555; }
-.pin-grid.plain .pin-picture { aspect-ratio:3/2; }
+/* No picture yet: a small card with the words, never an empty box. */
+.pin-card.text-only { padding:14px; border:1px solid var(--line); background:var(--panel,#0b0b0b); }
+.pin-card.text-only:hover { background:var(--soft); }
+.pin-marks { display:flex; flex-wrap:wrap; gap:6px; }
+.pin-marks:empty { display:none; }
+.pin-marks .pin-number, .pin-marks .pin-state { position:static; }
+.pin-card.text-only .pin-time { margin-top:2px; }
+.pin-card.text-only .pin-title { -webkit-line-clamp:3; }
 .pin-number, .pin-state { position:absolute; top:10px; z-index:1; border-radius:20px; font-size:12px; font-weight:600; line-height:1; padding:7px 10px; font-variant-numeric:tabular-nums; }
 .pin-number { inset-inline-start:10px; background:#fff; color:#111; }
 .pin-state { inset-inline-end:10px; background:#111d; color:#fff; }
@@ -1630,6 +1636,7 @@ textarea.prompt-preview { width:100%; resize:vertical; }
 .pin-problem { font-size:12px; line-height:1.4; color:var(--red); }
 .pin-closeup { width:min(860px,calc(100vw - 32px)); border-radius:24px; display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.1fr); }
 .pin-closeup .pin-picture { border-radius:0; align-self:start; }
+.pin-closeup:not(:has(.pin-picture)) { width:min(560px,calc(100vw - 32px)); grid-template-columns:minmax(0,1fr); }
 .pin-closeup .pin-story { padding:28px; display:flex; flex-direction:column; gap:14px; min-width:0; }
 .pin-story > * { margin:0; }
 .pin-story h2 { font-size:22px; line-height:1.3; padding-inline-end:36px; }
@@ -1666,7 +1673,6 @@ textarea.prompt-preview { width:100%; resize:vertical; }
   .pin-closeup { grid-template-columns:1fr; border-radius:20px; }
   .pin-closeup .pin-picture { max-height:60dvh; aspect-ratio:auto; }
   .pin-closeup .pin-picture img { object-fit:contain; max-height:60dvh; }
-  .pin-closeup .pin-blank { min-height:180px; }
   .pin-closeup .pin-story { padding:20px; }
   .account-heading { flex-wrap:wrap; }
   .account-actions { flex-basis:100%; }
