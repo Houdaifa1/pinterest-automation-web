@@ -534,7 +534,7 @@ function Home() {
     const refresh = () => {
       if (document.visibilityState === "visible") load();
     };
-    const interval = setInterval(refresh, 30000);
+    const interval = setInterval(refresh, 120000);
     window.addEventListener("focus", refresh);
     return () => {
       clearInterval(interval);

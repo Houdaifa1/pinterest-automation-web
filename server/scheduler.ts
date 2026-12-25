@@ -183,6 +183,11 @@ export async function ensurePlan(
       .run();
 }
 
+function plannedAhead(a: ScheduledAutomation, at: number) {
+  if (!a.planned_through || !a.applied_config) return false;
+  const zone = JSON.parse(a.applied_config).timeZone;
+  return a.planned_through >= nextDay(localDay(at, zone), 2);
+}
 function rememberSlotEdit(env: Env, automationId: string, jobId: string) {
   return env.DB.prepare(
     `UPDATE schedule_day_plans SET plan=(SELECT json_group_array(json(CASE WHEN json_extract(value,'$.id')=j.id THEN json_set(value,'$.at',j.planned_at,'$.removed',CASE WHEN j.status='cancelled' AND j.detail='Removed from this day' THEN 1 ELSE 0 END) ELSE value END)) FROM json_each(plan))
@@ -449,20 +454,44 @@ const reasonOf = (e: unknown) =>
     ? e.message
     : "Activepieces could not be reached. Trying again.";
 export async function tick(env: Env, at = now()) {
-  await env.DB.batch([
-    env.DB.prepare(
-      "UPDATE schedule_jobs SET status='missed',detail=COALESCE(NULLIF(detail,''),'Posting was not possible at this time.') WHERE status='pending' AND planned_at<? AND planned_at<CASE WHEN origin='scheduled' THEN ? ELSE ? END",
-    ).bind(at - PRESS_WINDOW, at - LATE_WINDOW, at - PRESS_WINDOW),
-    env.DB.prepare(
-      "UPDATE schedule_jobs SET status='review',detail='The run stopped before it finished. This pin will not be posted twice.' WHERE status='started' AND started_at<?",
-    ).bind(at - RUN_LIMIT),
-    env.DB.prepare(
-      "UPDATE schedule_jobs SET status='missed',detail=COALESCE(NULLIF(detail,''),'Activepieces did not start in time.') WHERE status IN('dispatched','claimed') AND planned_at<? AND started_at<?",
-    ).bind(at - LATE_WINDOW, at - CLAIMED_AFTER),
-    env.DB.prepare(
+  const minute = Math.floor(at / 60);
+  // One look at what is due or running. In most minutes there is nothing, and then
+  // nothing else is asked.
+  const open = new Set(
+    (
+      await env.DB.prepare(
+        "SELECT automation_id FROM schedule_jobs WHERE status='pending' AND planned_at<=? UNION SELECT automation_id FROM schedule_jobs WHERE status IN('dispatched','claimed','started')",
+      )
+        .bind(at)
+        .all<{ automation_id: string }>()
+    ).results.map((r) => r.automation_id),
+  );
+  if (open.size)
+    await env.DB.batch([
+      env.DB.prepare(
+        "UPDATE schedule_jobs SET status='missed',detail=COALESCE(NULLIF(detail,''),'Posting was not possible at this time.') WHERE status='pending' AND planned_at<? AND planned_at<CASE WHEN origin='scheduled' THEN ? ELSE ? END",
+      ).bind(at - PRESS_WINDOW, at - LATE_WINDOW, at - PRESS_WINDOW),
+      env.DB.prepare(
+        "UPDATE schedule_jobs SET status='review',detail='The run stopped before it finished. This pin will not be posted twice.' WHERE status='started' AND started_at<?",
+      ).bind(at - RUN_LIMIT),
+      env.DB.prepare(
+        "UPDATE schedule_jobs SET status='missed',detail=COALESCE(NULLIF(detail,''),'Activepieces did not start in time.') WHERE status IN('dispatched','claimed') AND planned_at<? AND started_at<?",
+      ).bind(at - LATE_WINDOW, at - CLAIMED_AFTER),
+    ]);
+  if (open.size || minute % 15 === 0)
+    await env.DB.prepare(
       "UPDATE queue_commands SET status='conflict',detail='Sync was interrupted. Check the Sheet and refresh before making another change.' WHERE status='processing' AND started_at<?",
-    ).bind(at - RUN_LIMIT),
-  ]);
+    )
+      .bind(at - RUN_LIMIT)
+      .run();
+  // Once a day: logins that ended and old counters. Never a member's own data.
+  if (minute % 1440 === 200)
+    await env.DB.batch([
+      env.DB.prepare("DELETE FROM sessions WHERE expires_at<?").bind(at),
+      env.DB.prepare("DELETE FROM rate_limits WHERE reset_at<?").bind(
+        at - 86400,
+      ),
+    ]);
   const automations = (
     await env.DB.prepare(
       "SELECT * FROM automations WHERE scheduler_enabled=1 AND (status='running' OR (status='problem' AND error_code='external_change' AND bootstrap=0 AND revision=applied_revision)) AND archived_at IS NULL AND user_id IN(SELECT id FROM users WHERE status='active') LIMIT 500",
@@ -473,12 +502,15 @@ export async function tick(env: Env, at = now()) {
     try {
       if (a.status === "problem") {
         // Check again every ten minutes, so a false alarm clears without a visit.
-        if (Math.floor(at / 60) % 10) return;
+        if (minute % 10) return;
         await reconcile(env, a.user_id, a);
         return;
       }
-      await ensurePlan(env, a);
-      if (await dispatchAutomation(env, a)) dispatched++;
+      // New pins, times and settings plan themselves. Here only a new day matters,
+      // and a look every 15 minutes for pins that may post from a certain time.
+      if (minute % 15 === 0 || !plannedAhead(a, at))
+        await ensurePlan(env, a, at);
+      if (open.has(a.id) && (await dispatchAutomation(env, a))) dispatched++;
     } catch {
       /* One unavailable provider cannot stop the other members. */
     }

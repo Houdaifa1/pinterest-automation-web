@@ -581,3 +581,12 @@ The live owner queue is reconnected on its original flow and Sheet. The owner's 
 - Posted pins use Pinterest's public picture and tags. Waiting pins need a flow with the new engine, which sends tags and small previews after posting is confirmed. Older flows show an Update button in the queue. Previews are stored in pin_pictures (migration 0015), 200 for each account at most, and removed after posting.
 - Tested locally by upgrading today's live version with data in it, on a phone and a computer size. Not tested: previews from the real Google Drive.
 - Not released yet. Release only after midnight UTC, because the database refuses changes while the limit is reached.
+
+## 25 December 2026: fewer database reads
+
+- Owner request: remove everything that uses the database for nothing. Based on Cloudflare's own list of queries for the day.
+- The minute check asks one question first: is anything due or running. In a quiet minute it stops there, instead of asking about six things for each automation and loading every pin list. New days are still planned in the first minute, and pins with a "not before" time are looked at every 15 minutes.
+- Measured with 10 automations and 2,000 old posts: 37 rows in a quiet minute, 38 every 15 minutes. That is about 1 percent of the daily limit.
+- An open Queue page looks once a minute instead of every 20 seconds, and every 4 seconds while something is posting. Home looks every 2 minutes. Both look at once when the member comes back to the page.
+- Ended logins and old press counters are deleted once a day. No member data is deleted.
+- Tested on the local copy: setup, two posts by button and one by its planned time. Not released yet.

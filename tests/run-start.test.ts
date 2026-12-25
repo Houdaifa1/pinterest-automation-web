@@ -634,11 +634,33 @@ it("reads only a few rows for each minute and page, however many posts came befo
     );
     expect(r.status).toBe(200);
   };
-  await tick(w.env); // saves the plan once
-  const minute = await w.rows(() => tick(w.env));
+  // Nine more members, so a check that grows with every member shows up here.
+  const first = (await s.fresh()) as Record<string, any>;
+  for (let i = 1; i < 10; i++) {
+    const copy: Record<string, any> = {
+      ...first,
+      id: crypto.randomUUID(),
+      flow_id: `flow-${i}`,
+      callback_hash: `callback-${i}`,
+    };
+    await env.DB.prepare(
+      `INSERT INTO automations(${Object.keys(copy).join(",")}) VALUES(${Object.keys(copy).map(() => "?")})`,
+    )
+      .bind(...Object.values(copy))
+      .run();
+  }
+  const quarter = Math.floor(now() / 900) * 900 + 900;
+  await tick(w.env, quarter); // saves the plans once
+  // Look between two posts, so nothing is due.
+  await env.DB.prepare(
+    "DELETE FROM schedule_jobs WHERE status='pending'",
+  ).run();
+  const minute = await w.rows(() => tick(w.env, quarter + 60));
+  const every15 = await w.rows(() => tick(w.env, quarter + 900));
   expect(minute).toBeGreaterThan(0);
-  // 20 automations at this price use about a quarter of the 5 million a day.
+  // Ten automations all day stay near 1 percent of what the free plan allows.
   expect(minute).toBeLessThan(45);
+  expect(every15).toBeLessThan(60);
   await get(`/api/automations/${s.id}/queue`)();
   expect(await w.rows(get("/api/automations"))).toBeLessThan(100);
   expect(await w.rows(get(`/api/automations/${s.id}/queue`))).toBeLessThan(150);
@@ -667,4 +689,40 @@ it("says in plain words when the database reached its daily limit", async () => 
   const body = (await response.json()) as any;
   expect(body.error).toBe("daily_limit");
   expect(body.message).toMatch(/works again in about \d+ (minutes?|hours)/);
+});
+
+it("plans a new day in the first minute, not only every 15 minutes", async () => {
+  const { id } = await setup();
+  const at = Math.floor(now() / 900) * 900 + 60;
+  const pending = async () =>
+    (
+      await env.DB.prepare(
+        "SELECT count(*) AS n FROM schedule_jobs WHERE automation_id=?",
+      )
+        .bind(id)
+        .first<any>()
+    ).n;
+  provider({ runs: [{ id: "last-night" }] });
+  await tick(env, at);
+  const planned = await pending();
+  expect(planned).toBeGreaterThan(0);
+  await tick(env, at + 60);
+  expect(await pending()).toBe(planned);
+  await tick(env, at + 86400);
+  expect(await pending()).toBeGreaterThan(planned);
+});
+it("cleans up ended logins once a day and keeps the ones in use", async () => {
+  const { request } = await setup();
+  const user = (await env.DB.prepare("SELECT id FROM users").first<any>()).id;
+  await env.DB.prepare("INSERT INTO sessions VALUES('ended',?,'x',?)")
+    .bind(user, now() - 3 * 86400)
+    .run();
+  const day = Math.floor(now() / 86400) * 86400;
+  await tick(env, day + 201 * 60);
+  const sessions = async () =>
+    (await env.DB.prepare("SELECT count(*) AS n FROM sessions").first<any>()).n;
+  const before = await sessions();
+  await tick(env, day + 200 * 60);
+  expect(await sessions()).toBe(before - 1);
+  expect((await request("/api/me")).status).toBe(200);
 });

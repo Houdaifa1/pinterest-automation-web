@@ -83,14 +83,15 @@ export function Queue({
       if (seq === loadId.current) setError(e);
     }
   };
-  // Something is moving: look every few seconds. Otherwise a slow look is enough.
+  // Something is moving: look every few seconds. Otherwise once a minute is enough,
+  // and the page looks again by itself when the member comes back to it.
   const inMotion =
     data?.sync?.state === "running" ||
     (data?.recent || []).some((j: any) =>
       ["dispatched", "claimed", "started"].includes(j.status),
     );
   useEffect(() => {
-    const every = inMotion || wanted.current > Date.now() ? 3000 : 20000;
+    const every = inMotion || wanted.current > Date.now() ? 4000 : 60000;
     const timer = setInterval(() => {
       if (document.visibilityState === "visible") void load();
     }, every);
